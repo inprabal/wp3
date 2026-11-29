@@ -1,0 +1,10 @@
+--- a/home/kali/.config/wifipumpkin3/config/app/config.ini
++++ b/home/kali/.config/wifipumpkin3/config/app/config.ini
+@@ -36 +36 @@
+-enable_hostapd_config=false
++enable_hostapd_config=true
+@@ -92,3 +92,4 @@
+ [hostapd_config]
++wmm_enabled=1
+ hw_mode=g
+ ieee80211n=1 #Whether IEEE 802.11n (HT) is enabled

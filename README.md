@@ -237,7 +237,7 @@ The current startup procedure requires:
 2. Press ENTER to attach to WP3.
 3. Type `start`.
 4. Wait until the AP starts.
-5. Detach using Ctrl+B followed by D.
+5. Detach using Ctrl+B followed by D.( or sudo tmux detach-client -s wp3)
 6. Allow the startup script to resume.
 
 ---
