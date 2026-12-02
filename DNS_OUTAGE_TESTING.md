@@ -2,10 +2,10 @@
 
 ## Purpose
 
-This guide describes how to remove conventional DNS access for one WP3 client
-without disconnecting Wi-Fi or intentionally blocking general IP
-connectivity. The primary test objective is to verify that an Android or iOS
-MTD application and its on-device VPN:
+This guide describes how to block Google DNS, Cloudflare DNS, both providers,
+or all conventional DNS access for one WP3 client. The tests do not disconnect
+Wi-Fi. The primary objective is to verify that an Android or iOS MTD
+application and its on-device VPN:
 
 - Do not crash when DNS is unavailable
 - Do not enter an uncontrolled restart loop
@@ -33,8 +33,24 @@ Android and iOS:
 - Only the selected WP3 client is affected.
 - WP3's DNS service remains available to other clients.
 
-The scripts block all conventional DNS ports instead of maintaining a list of
-Google, Cloudflare, or other public resolver addresses.
+The enable script supports provider-specific and total-outage modes. Broad
+provider network ranges are intentionally not used.
+
+## Test modes
+
+| Mode | Blocked traffic |
+|---|---|
+| `google` | All IPv4 traffic from the client to `8.8.8.8` and `8.8.4.4` |
+| `cloudflare` | All IPv4 traffic from the client to `1.1.1.1` and `1.0.0.1` |
+| `both` | All four Google and Cloudflare resolver endpoint addresses |
+| `total` | UDP/53, TCP/53, and TCP/853 to every IPv4 destination |
+
+Running the enable script without a mode continues to select `total` for
+backward compatibility.
+
+Provider-specific modes use exact `/32` endpoint addresses. They do not block
+`8.8.0.0/16` or `1.1.0.0/16`, because those broad ranges include unrelated
+traffic and would make the test less specific.
 
 ## Traffic paths
 
@@ -53,9 +69,9 @@ Client -> wlan2 -> external resolver:53 -> namespace FORWARD
 The `WP3_DNS_OUTAGE` chain is therefore attached to both `INPUT` and
 `FORWARD`.
 
-## Blocked traffic
+## Total-mode blocked traffic
 
-For the selected client IPv4 address, the script silently drops:
+In `total` mode, the script silently drops:
 
 | Protocol | Port | Purpose |
 |---|---:|---|
@@ -63,7 +79,7 @@ For the selected client IPv4 address, the script silently drops:
 | TCP | 53 | Conventional DNS and large/fallback responses |
 | TCP | 853 | DNS-over-TLS |
 
-Silent `DROP` is intentional. It exercises resolver and application timeout
+All modes use silent `DROP`. This exercises resolver and application timeout
 handling rather than returning an immediate refusal.
 
 The script does not block:
@@ -126,10 +142,72 @@ Before enabling the outage:
 Apply the outage only after captive authorization. Blocking DNS before portal
 completion changes captive-detection behavior and creates a different test.
 
-## Enable the DNS outage
+## Recommended provider fallback sequence
+
+Use the same client, application build, device state, and operation for each
+stage:
+
+1. Baseline with no outage.
+2. Google unavailable.
+3. Restore and verify recovery.
+4. Cloudflare unavailable.
+5. Restore and verify recovery.
+6. Google and Cloudflare unavailable together.
+7. Restore and verify recovery.
+8. Optional total conventional DNS outage.
+
+Restoring DNS between stages prevents a previous test's timeout, cache, or
+retry state from contaminating the next result.
+
+Expected provider fallback behavior:
+
+| Stage | Expected result |
+|---|---|
+| Google blocked | Cloudflare or another configured resolver may succeed |
+| Cloudflare blocked | Google or another configured resolver may succeed |
+| Both blocked | Controlled failure or fallback to another resolver |
+| Total blocked | Conventional DNS times out |
+
+Do not assume a provider-specific test is active merely because the rules are
+installed. The application or VPN must actually attempt to use the blocked
+endpoint, which is confirmed by a nonzero rule counter.
+
+## Enable a Google DNS outage
 
 ```bash
-sudo ./wp3-enable-dns-outage.sh 172.16.0.142
+sudo ./wp3-enable-dns-outage.sh 172.16.0.142 google
+```
+
+This silently drops all IPv4 traffic from the selected client to:
+
+```text
+8.8.8.8
+8.8.4.4
+```
+
+## Enable a Cloudflare DNS outage
+
+```bash
+sudo ./wp3-enable-dns-outage.sh 172.16.0.142 cloudflare
+```
+
+This silently drops all IPv4 traffic from the selected client to:
+
+```text
+1.1.1.1
+1.0.0.1
+```
+
+## Block Google and Cloudflare together
+
+```bash
+sudo ./wp3-enable-dns-outage.sh 172.16.0.142 both
+```
+
+## Enable a total conventional DNS outage
+
+```bash
+sudo ./wp3-enable-dns-outage.sh 172.16.0.142 total
 ```
 
 The script:
@@ -138,7 +216,7 @@ The script:
 2. Validates the client IPv4 address.
 3. Verifies `wp3-ns`, `INPUT`, and `FORWARD`.
 4. Creates or refreshes `WP3_DNS_OUTAGE`.
-5. Adds client-specific silent drops for UDP/53, TCP/53, and TCP/853.
+5. Adds the selected provider-address or total DNS-port drops.
 6. Adds a final `RETURN` so other traffic and clients continue through the
    normal WP3 policy.
 7. Removes duplicate chain jumps.
@@ -148,7 +226,9 @@ The script:
 ## Running the enable script repeatedly
 
 Each run replaces the chain contents and installs exactly one jump in each
-base chain. It does not accumulate duplicate rules.
+base chain. It does not accumulate duplicate rules. For example, running
+`cloudflare` after `google` replaces the Google outage rather than combining
+the two. Use `both` to block both providers simultaneously.
 
 Rerunning with another client IP moves the outage to that client and resets
 the dedicated counters.
@@ -193,16 +273,20 @@ Expected:
 -A FORWARD -j WP3_DNS_OUTAGE
 ```
 
-Increasing counters on the DNS rules prove that matching packets reached the
-WP3 firewall. They do not by themselves prove that every possible resolver
-path is unavailable.
+Increasing counters on a provider rule prove that the client attempted to
+reach that provider address. Increasing counters on total-mode DNS rules
+prove that matching conventional DNS packets reached the WP3 firewall. The
+counters do not prove that every possible resolver path is unavailable.
 
 ## Capture DNS attempts
 
 ```bash
 sudo ip netns exec wp3-ns tcpdump \
   -ni wlan2 \
-  'host 172.16.0.142 and (port 53 or port 853)'
+  'host 172.16.0.142 and
+   (port 53 or port 853 or
+    host 8.8.8.8 or host 8.8.4.4 or
+    host 1.1.1.1 or host 1.0.0.1)'
 ```
 
 Expected behavior:
@@ -234,8 +318,9 @@ Expected acceptable behavior:
 - No rapid extension restart loop
 - Recovery after DNS returns
 
-The VPN may still connect if it uses a cached address, hard-coded gateway IP,
-bootstrap address, DoH, or another network path.
+The VPN may still connect if it falls back to an unblocked resolver, uses a
+cached address, hard-coded gateway IP, bootstrap address, DoH, or another
+network path.
 
 ## Test 2: Remove DNS while the VPN is connected
 
@@ -251,8 +336,12 @@ bootstrap address, DoH, or another network path.
 
 ### Interpret the result
 
-If counters increase and DNS fails, WP3 is successfully injecting the
-failure.
+If the selected provider counter increases, WP3 is successfully making that
+endpoint unavailable. DNS may continue through another provider; that is an
+expected fallback result rather than a failed test.
+
+If total-mode counters increase and DNS fails, WP3 is successfully injecting
+a conventional DNS outage.
 
 If counters remain zero or DNS continues to work, the VPN may carry DNS
 inside its encrypted tunnel or the app may use DoH. WP3 sees only encrypted
@@ -292,7 +381,8 @@ because DNS ports are intentionally blocked.
 ## DNS caching
 
 Previously resolved names may continue working until their cached entries
-expire. Use an uncached hostname or wait for the relevant TTL.
+expire. Use an uncached hostname or wait for the relevant TTL. Restore the
+outage between provider stages and confirm recovery before proceeding.
 
 For VPN-startup testing, disconnect the VPN before enabling the outage. A
 stored or hard-coded gateway address may still allow startup even when
@@ -314,7 +404,11 @@ UDP 443
 Blocking all port 443 traffic would simulate general HTTPS or Internet loss,
 not a DNS-only outage.
 
-If MTD contains its own DoH client, identify that resolver separately or
+The provider-specific rules also block HTTPS and QUIC sent directly to the
+four well-known resolver IP addresses. They do not guarantee that hostname
+endpoints such as `cloudflare-dns.com` use those addresses.
+
+If MTD contains its own DoH client, identify its actual resolver addresses or
 inject the failure in the VPN/backend test environment. Do not block broad
 Google or Cloudflare address ranges because they host unrelated services.
 
@@ -410,6 +504,10 @@ Client IP:
 Test date:
 
 Scenario:
+  [ ] Google unavailable
+  [ ] Cloudflare unavailable
+  [ ] Google and Cloudflare unavailable
+  [ ] Total conventional DNS unavailable
   [ ] VPN startup without DNS
   [ ] Active VPN loses DNS
 

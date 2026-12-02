@@ -138,6 +138,7 @@ This is intended to be the central configuration for the isolation toolkit.
 | `wp3-isolation-preflight.sh` | Checks prerequisites before isolation setup |
 | `wp3-isolation-setup.sh` | Creates namespace, virtual links, routes and isolation infrastructure |
 | `wp3-isolation-rollback.sh` | Reverses isolation setup and restores previous state |
+| `ISOLATION_ROLLBACK_REBUILD_RUNBOOK.md` | End-to-end operator procedure for safe rollback and captive portal rebuild |
 
 ### 4.3 Runtime services and firewall
 
