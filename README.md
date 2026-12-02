@@ -148,6 +148,7 @@ This is intended to be the central configuration for the isolation toolkit.
 | `wp3-ap-services-firewall.sh` | AP-side DHCP and DNS firewall allowances |
 | `wp3-internet-firewall.sh` | Internet forwarding and authorization policy |
 | `wp3-authorize.sh` | Adds client authorization |
+| `wp3-install-portal-authorizer.sh` | Installs the authorization helper and its validated sudoers rule |
 | `wp3-revoke.sh` | Removes client authorization |
 | `wp3-captive-firewall.sh` | Captive HTTP redirection rules |
 | `wp3-portal-firewall.sh` | Explicit portal access rules |
@@ -175,7 +176,29 @@ This is intended to be the central configuration for the isolation toolkit.
 | `wp3-core-20261120.patch` | Changes to installed WP3 Python source |
 | `wp3-core-20261120.patch.sha256` | Patch integrity checksum |
 
-The core patch is separate from the operational scripts.
+The core patch is separate from the operational scripts. On a fresh system,
+use this order:
+
+1. Install WiFi-Pumpkin3.
+2. Validate and apply `wp3-core-20261120.patch`.
+3. Apply `wp3-config-80211n-20261129.patch` when the target adapter requires
+   the documented 802.11n configuration.
+4. Install the captive portal authorization helper and sudoers rule.
+5. Configure the namespace, DNS and firewall.
+6. Start WP3 and the captive portal.
+
+Install the authorizer after applying the core patch and before starting the
+captive portal:
+
+```bash
+sudo ./wp3-install-portal-authorizer.sh
+sudo ./wp3-install-portal-authorizer.sh --apply
+```
+
+The first command is a dry run. The second installs `wp3-authorize.sh` as
+`/usr/local/sbin/wp3-authorize` with mode `0755` and installs a validated
+`/etc/sudoers.d/wp3-authorize` rule with mode `0440`. Set `WP3_PORTAL_USER`
+when the portal runs as a user other than `kali`.
 
 ---
 

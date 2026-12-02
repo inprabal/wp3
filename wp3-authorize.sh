@@ -32,4 +32,11 @@ if ! ip netns exec "$NS" iptables -C WP3_AUTH \
         -s "$CLIENT/32" -o veth-wp3-ns -j ACCEPT
 fi
 
+# Exempt this authorised client from captive HTTP redirection.
+if ! ip netns exec "$NS" iptables -t nat -C WP3_CAPTIVE \
+    -s "$CLIENT/32" -j RETURN 2>/dev/null; then
+    ip netns exec "$NS" iptables -t nat -I WP3_CAPTIVE 1 \
+        -s "$CLIENT/32" -j RETURN
+fi
+
 echo "Client $CLIENT authorised."

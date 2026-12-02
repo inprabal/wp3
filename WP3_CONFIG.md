@@ -2,7 +2,7 @@
 
 **Environment:** Kali Linux on Raspberry Pi (`mypi`)  
 **Project:** `/home/kali/wifipumpkin3`  
-**Configuration:** `/root/.config/wifipumpkin3/config/app/config.ini`  
+**Configuration:** `/home/kali/.config/wifipumpkin3/config/app/config.ini`
 **Network namespace:** `wp3-ns`  
 **AP interface:** `wlan2`  
 **AP network:** `172.16.0.0/24`  
@@ -25,7 +25,7 @@ A script that launches a service is not necessarily the script that configures t
 
 File:
 
-`/root/.config/wifipumpkin3/config/app/config.ini`
+`/home/kali/.config/wifipumpkin3/config/app/config.ini`
 
 ### 2.1 DHCP address classes
 
@@ -271,9 +271,23 @@ It:
 
 Accepts a client IPv4 address and checks that it is within the configured DHCP client range.
 
-It inserts a client-specific ACCEPT rule into `WP3_AUTH`.
+It:
+
+- Inserts a client-specific ACCEPT rule into `WP3_AUTH`.
+- Inserts a client-specific `RETURN` rule at the start of `WP3_CAPTIVE` so
+  authorized HTTP traffic is no longer redirected to the portal.
 
 It does not verify that the client currently holds that DHCP lease or that internet access is working. Its fixed insertion position also assumes the expected chain structure.
+
+The portal invokes `/usr/local/sbin/wp3-authorize` through passwordless
+`sudo`. The repository source is installed there by
+`wp3-install-portal-authorizer.sh`, which also installs and validates:
+
+`/etc/sudoers.d/wp3-authorize`
+
+The installer is a dry run unless `--apply` is supplied. The installed helper
+is owned by `root:root` with mode `0755`; the sudoers file is owned by
+`root:root` with mode `0440`.
 
 ### Firewall ownership summary
 
@@ -283,7 +297,8 @@ It does not verify that the client currently holds that DHCP lease or that inter
 | HTTP captive redirect | wp3-captive-firewall.sh |
 | Portal TCP 8080 access | wp3-portal-firewall.sh |
 | Default-deny forwarding policy | wp3-internet-firewall.sh |
-| Individual client authorization | wp3-authorize.sh |
+| Individual client forwarding and captive bypass | wp3-authorize.sh |
+| Installed authorizer and sudoers rule | wp3-install-portal-authorizer.sh |
 
 ## 6. Captive portal files and deployment
 
@@ -312,6 +327,22 @@ The intended deployment process is:
 `wp3-portal-start.sh` launches the deployed `wp3-portal.py` inside `wp3-ns`. It does not deploy the candidate or modify portal configuration.
 
 `wp3-start.sh` also launches the deployed application directly.
+
+### Fresh installation order
+
+Use this order on a fresh system:
+
+1. Install WiFi-Pumpkin3.
+2. Validate and apply `wp3-core-20261120.patch`.
+3. Apply `wp3-config-80211n-20261129.patch` when required by the target
+   wireless adapter.
+4. Run `wp3-install-portal-authorizer.sh --apply`.
+5. Configure the namespace, DNS and firewall.
+6. Start WP3 and the captive portal.
+
+The authorizer is installed after the core patch because it is a separate
+privileged portal component, and it must be installed before the portal can
+authorize clients.
 
 ### Verification scope
 
@@ -358,18 +389,20 @@ It does call `wp3-internet-firewall.sh`, which resets the authorization chain. T
 | Captive HTTP redirect | wp3-captive-firewall.sh | Runtime rules | Verified |
 | Portal access rule | wp3-portal-firewall.sh | Runtime rules | Verified |
 | Client forwarding policy | wp3-internet-firewall.sh | Runtime rules | Verified |
-| Client authorization | wp3-authorize.sh | Runtime rule | Verified |
+| Client forwarding authorization and captive bypass | wp3-authorize.sh | Runtime rules | Verified |
+| `/usr/local/sbin/wp3-authorize` | wp3-install-portal-authorizer.sh | Privileged helper installation | Verified |
+| `/etc/sudoers.d/wp3-authorize` | wp3-install-portal-authorizer.sh | Sudoers installation | Verified |
 | Portal application deployment | Candidate-to-live deployment procedure | File deployment | Verified workflow |
 | Portal process | wp3-start.sh / wp3-portal-start.sh | Runtime launch | Verified |
 | Namespace and veth setup | Isolation setup scripts | Runtime network configuration | Requires consolidated review |
-| WP3 core modifications | Patch and modified source files | Application source modification | Requires final patch inventory |
+| WP3 core modifications | wp3-core-20261120.patch | Application source modification | Verified against active files and preserved backups |
 
 ## 9. Verification commands
 
 Inspect the current persistent configuration:
 
 ```bash
-sudo nl -ba /root/.config/wifipumpkin3/config/app/config.ini
+sudo nl -ba /home/kali/.config/wifipumpkin3/config/app/config.ini
 ```
 
 Inspect dnsmasq configuration:
@@ -406,6 +439,17 @@ sudo ip netns exec wp3-ns pgrep -a dnsmasq
 pgrep -a -f 'wifipumpkin3|hostapd|wp3-portal.py'
 ```
 
+Verify the installed portal authorizer and sudoers rule:
+
+```bash
+sha256sum wp3-authorize.sh
+sudo sha256sum /usr/local/sbin/wp3-authorize
+sudo stat -c '%A %U:%G %n' \
+    /usr/local/sbin/wp3-authorize \
+    /etc/sudoers.d/wp3-authorize
+sudo visudo -cf /etc/sudoers.d/wp3-authorize
+```
+
 ## 10. Outstanding provenance audit
 
 The following must be inspected before declaring the configuration-to-script mapping complete:
@@ -413,8 +457,7 @@ The following must be inspected before declaring the configuration-to-script map
 1. Namespace and isolation setup/rollback scripts: exact interface, IP, route and firewall ownership.
 2. Scripts that create or modify `/etc/wp3/dnsmasq.conf`.
 3. Scripts that modify `[accesspoint]`, `[ap_mode]`, module settings, `[hostapd_config]` and `[iptables]`.
-4. WP3 core patch: exact modified source files and the runtime configuration changes made by those code paths.
-5. Baseline capture helper: exact state it records.
+4. Baseline capture helper: exact state it records.
 
 **Documentation rule:** Do not attribute a configuration field to a script merely because that script consumes the field, starts the related service, or checks its value. Record the writer separately from the runtime consumer.
 

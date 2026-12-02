@@ -127,6 +127,8 @@ for file in \
   wp3-captive-firewall.sh \
   wp3-portal-firewall.sh \
   wp3-internet-firewall.sh \
+  wp3-authorize.sh \
+  wp3-install-portal-authorizer.sh \
   wp3-portal.py
 do
   test -r "$file" &&
@@ -584,6 +586,55 @@ pumpkinproxy=false
 
 Do not use similarly named UI color entries as module-state evidence.
 
+### 9.1 Install the captive portal authorizer
+
+The WiFi-Pumpkin core patch must already be applied before this step. The
+authorizer is a separate operational component and is not installed by
+`wp3-core-20261120.patch`.
+
+Preview the installation:
+
+```bash
+sudo ./wp3-install-portal-authorizer.sh
+```
+
+Confirm that the dry run targets:
+
+```text
+/usr/local/sbin/wp3-authorize
+/etc/sudoers.d/wp3-authorize
+```
+
+Apply the installation:
+
+```bash
+sudo ./wp3-install-portal-authorizer.sh --apply
+```
+
+Verify that the installed helper exactly matches the project source and that
+the sudoers rule is valid:
+
+```bash
+test "$(sha256sum wp3-authorize.sh | awk '{print $1}')" = \
+     "$(sudo sha256sum /usr/local/sbin/wp3-authorize | awk '{print $1}')"
+
+sudo stat -c '%a %U:%G %n' \
+  /usr/local/sbin/wp3-authorize \
+  /etc/sudoers.d/wp3-authorize
+
+sudo visudo -cf /etc/sudoers.d/wp3-authorize
+```
+
+Required modes and ownership:
+
+```text
+755 root:root /usr/local/sbin/wp3-authorize
+440 root:root /etc/sudoers.d/wp3-authorize
+```
+
+Do not start the captive portal if the hashes differ, `visudo` reports an
+error, or the ownership and modes are incorrect.
+
 ## Phase 10: Start the captive portal stack
 
 Run as `kali`:
@@ -669,6 +720,8 @@ Confirm:
 - `WP3_AUTH` ends with a default deny.
 - HTTP traffic enters `WP3_CAPTIVE`.
 - Unauthorized HTTP is redirected to port 8080.
+- An authorized client has matching `WP3_AUTH ACCEPT` and
+  `WP3_CAPTIVE RETURN` rules.
 
 ### 11.5 Verify generated 802.11n/WMM settings
 
@@ -738,6 +791,8 @@ The rebuild is complete only when all are true:
 - [ ] Stage 1 setup finished successfully.
 - [ ] The completed state file exists with mode `0600`.
 - [ ] `wlan2` was moved into `wp3-ns`.
+- [ ] The installed portal authorizer matches `wp3-authorize.sh`.
+- [ ] The portal authorizer sudoers rule passes `visudo`.
 - [ ] WP3 startup completed.
 - [ ] `wp3-verify.sh` has no unresolved failure.
 - [ ] Captive portal opened on the test device.
