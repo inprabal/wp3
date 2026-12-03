@@ -15,13 +15,13 @@ Update it before and after every Raspberry Pi mutation.
 
 | Item | State |
 |---|---|
-| Captive portal | Running independently |
+| Captive portal | Stopped after the Step 4 integrated shutdown |
 | Mitmproxy process | Stopped |
 | Mitmproxy redirect | Absent |
-| Authorized clients | None at the Step 1 pause |
-| DNS outage | Disabled at the Step 1 pause |
-| Completed integration phase | Step 2 |
-| Next integration phase | Step 3 |
+| Authorized clients | `172.16.0.124` authorization preserved |
+| DNS outage | Disabled |
+| Completed integration phase | Step 4 |
+| Next integration phase | Step 5 |
 
 ## Step 0: Baseline reconciliation
 
@@ -858,3 +858,507 @@ Final integrated shutdown:
 
 **Step 4 status:** Complete — Raspberry Pi is stopped at the preserved
 isolation and Step 2 `WP3_MITM -> RETURN` state.
+
+## Step 5: DNS-outage regression with managed proxy mode
+
+**Status:** Planned — operator approved testing all four outage modes; no
+Step 5 Raspberry Pi mutation has occurred.
+
+### Objective
+
+Confirm that the existing per-client DNS-outage firewall control remains
+deterministic and reversible while the same authorized client's HTTP traffic
+is routed through managed transparent mitmproxy.
+
+Modes in approved scope:
+
+1. `total`: silently drop the client's UDP/53, TCP/53 and TCP/853 traffic.
+2. `google`: drop the client's traffic to `8.8.8.8` and `8.8.4.4`.
+3. `cloudflare`: drop the client's traffic to `1.1.1.1` and `1.0.0.1`.
+4. `both`: drop the client's traffic to all four Google and Cloudflare
+   resolver addresses.
+
+### Planned Raspberry Pi mutations
+
+1. The operator starts the stopped stack interactively with
+   `bash ./wp3-start.sh mitmproxy`.
+2. Client `172.16.0.124` completes captive-portal authorization, which adds
+   its normal forwarding/captive-bypass rules and managed HTTP proxy rules.
+3. For each approved mode, run:
+   `sudo ./wp3-enable-dns-outage.sh 172.16.0.124 <mode>`.
+   This recreates `WP3_DNS_OUTAGE`, adds only that mode's client-scoped drop
+   rules, and inserts the chain at line 1 of both `INPUT` and `FORWARD`.
+4. After each mode's tests, run:
+   `sudo ./wp3-disable-dns-outage.sh`.
+   This removes both hooks and deletes `WP3_DNS_OUTAGE` before the next mode.
+5. After all modes and recovery checks pass, the operator runs
+   `bash ./wp3-stop.sh` to drain proxy routing before stopping WP3 services.
+
+No airgap or domain-block rules will be changed in Step 5.
+
+### Planned validation
+
+1. Before applying an outage, run `wp3-verify.sh` and confirm managed mode,
+   client authorization, client HTTP redirect and mitmproxy listener are
+   consistent.
+2. Establish a client baseline:
+   - normal DNS resolution succeeds;
+   - `http://example.com/` loads through mitmproxy;
+   - the request appears in the current mitmproxy log.
+3. In every mode, verify the exact `WP3_DNS_OUTAGE` rules and both base-chain
+   hooks before testing client behavior.
+4. In `total` mode, verify fresh DNS lookups time out while the captive portal
+   remains reachable and managed proxy state remains consistent.
+5. In `google`, `cloudflare` and `both` modes, test direct queries to every
+   blocked provider address and an unblocked resolver path where applicable.
+   Provider-specific modes are considered correct based on the targeted
+   resolver traffic, not browser cache behavior.
+6. After disabling each mode:
+   - confirm `WP3_DNS_OUTAGE` and both hooks are absent;
+   - confirm DNS resolution recovers;
+   - confirm a fresh HTTP page loads through mitmproxy;
+   - confirm managed-mode verification still passes.
+7. Run `wp3-verify.sh` after final recovery and preserve its report path.
+8. Stop with `wp3-stop.sh` and confirm the Step 4 stopped state: no listener,
+   mode marker, client redirect, INPUT guard or DNS-outage chain; empty
+   `WP3_MITM` remains.
+
+### Failure and rollback procedure
+
+At the first failed behavior or consistency gate:
+
+1. Run `sudo ./wp3-disable-dns-outage.sh`.
+2. Confirm `WP3_DNS_OUTAGE` is absent from `INPUT`, `FORWARD` and the chain
+   list.
+3. Confirm DNS recovery from the client.
+4. If managed mode is inconsistent, run `bash ./wp3-stop.sh`; its
+   redirect-first shutdown must remove client proxy routing before stopping
+   mitmproxy and WP3 services.
+5. Do not proceed to the next outage mode until recovery is verified and the
+   failure evidence is recorded here.
+
+### Completion gates
+
+- All four outage modes enforce only their documented client-scoped targets.
+- Disabling every mode restores DNS without leaving firewall hooks or chains.
+- Portal reachability and managed-mode consistency survive each outage.
+- HTTP through mitmproxy works before the first outage and after every
+  recovery.
+- Final integrated shutdown restores the documented stopped state.
+
+### Execution record
+
+Step 5 baseline startup substep was approved.
+
+Pre-authorization managed-mode verification:
+
+- Report:
+  `/home/******/wifipumpkin3/reports/wp3-verify-20261203-112828.txt`.
+- `PASS: 16`, `WARN: 1`, `FAIL: 0`.
+- The expected warning occurred because no client was connected or authorized.
+- Client `172.16.0.124` had not yet completed portal authorization.
+- No client HTTP or mitmproxy flow test had been performed.
+
+The approved baseline substep remains paused for client authorization, a clean
+authorized-client verifier report, successful DNS resolution and a captured
+`http://example.com/` flow. No DNS-outage mode has been enabled.
+
+Authorized-client managed-mode verification:
+
+- Report:
+  `/home/******/wifipumpkin3/reports/wp3-verify-20261203-113124.txt`.
+- `PASS: 17`, `WARN: 0`, `FAIL: 0`.
+- `http://example.com/` loaded successfully on the authorized client.
+- The current mitmproxy log did not contain `example.com`, so that page load is
+  not used as captured-flow evidence.
+- The active capture grew to approximately 101 KiB and the active log to
+  approximately 11 KiB during client traffic.
+- The client opened `http://example.org/?wp3=1135`.
+- The client resolved that hostname to `172.66.147.243`; mitmproxy captured
+  successful `GET`, `HEAD` and supporting HTTP requests from `172.16.0.124`
+  to that address, including HTTP `200` responses.
+- The exact query tag correlates the browser action with the captured
+  transparent HTTP flow. This proves HTTP proxying for the tagged request.
+- Successful access through the resolved address strongly indicates working
+  client DNS, but an explicit client-side DNS query remains pending.
+- No DNS-outage mode has been enabled.
+
+**Step 5 baseline result:** Proxy baseline passed; explicit client-side DNS
+baseline remains pending before outage injection.
+
+Explicit iPhone DNS and proxy baseline:
+
+- The operator opened the previously unused tagged URL
+  `http://example.net/?wp3=dnsbaseline1138` in Safari.
+- Safari loaded the page successfully.
+- The current mitmproxy log captured the matching request from
+  `172.16.0.124` as:
+  `HEAD http://104.20.21.8/?wp3=dnsbaseline1138`.
+- The fresh hostname, resolved address, unique tag and matching captured
+  request prove client DNS resolution and transparent HTTP proxy routing.
+
+**Step 5 baseline result:** Pass. Managed mode, authorization, fresh DNS
+resolution, successful HTTP and mitmproxy capture are healthy. DNS outage
+remains disabled.
+
+### Total DNS-outage test
+
+The operator approved total-mode mutation for client `172.16.0.124`.
+
+Applied state:
+
+- `WP3_DNS_OUTAGE` was recreated with client-scoped silent drops for UDP/53,
+  TCP/53 and TCP/853, followed by `RETURN`.
+- The chain had two references and was rule 1 in both `INPUT` and `FORWARD`.
+- `WP3_MITM_INPUT` remained immediately after it in `INPUT`.
+
+Observed behavior:
+
+- Safari requested the fresh hostname
+  `104-20-21-8.nip.io` with tag `total1145`.
+- Instead of a DNS timeout, Safari displayed Cloudflare Error 1016, proving
+  that the request reached Cloudflare through another resolution/request path.
+- Firewall counters proved enforcement on the documented protocols:
+  - UDP/53: 126 packets, 8,639 bytes dropped.
+  - TCP/53: 0 packets.
+  - TCP/853: 34 packets, 2,144 bytes dropped.
+- The current mitmproxy log contained no `total1145` flow.
+
+**Total-mode result:** Failed behavior gate. The current total-mode rules
+enforce conventional DNS and DNS-over-TLS ports, but the iPhone Safari test
+still reached Cloudflare through a path not captured by transparent HTTP
+mitmproxy. DNS-over-HTTPS, Safari privacy behavior, HTTPS upgrade or a device
+profile remain possible causes. No cause is asserted until device and traffic
+evidence are collected.
+
+Per the approved failure procedure, the outage must now be disabled and DNS,
+HTTP and managed-mode recovery verified before further diagnosis or another
+mode.
+
+Total-mode rollback:
+
+- `wp3-disable-dns-outage.sh` reported successful removal.
+- No `WP3_DNS_OUTAGE` hook remains in `INPUT`.
+- No `WP3_DNS_OUTAGE` hook remains in `FORWARD`.
+- The `WP3_DNS_OUTAGE` chain is absent.
+- Safari successfully opened
+  `http://example.edu/?wp3=totalrecovery1153`.
+- The current mitmproxy log captured the matching request from
+  `172.16.0.124` as:
+  `HEAD http://104.20.35.130/?wp3=totalrecovery1153`.
+- Post-rollback verifier report:
+  `/home/******/wifipumpkin3/reports/wp3-verify-20261203-115458.txt`.
+- `PASS: 17`, `WARN: 0`, `FAIL: 0`.
+
+**Rollback result:** Pass. DNS, HTTP proxying and managed-mode consistency
+fully recovered.
+
+iPhone configuration observed without changes:
+
+- Wi-Fi DNS: Automatic.
+- Limit IP Address Tracking: On.
+- iCloud Private Relay: reported unavailable.
+- VPN: none.
+
+The enabled per-network tracking protection is the leading test variable, but
+no root cause has been declared. A controlled retry with that setting disabled
+is pending operator approval. No outage mode is currently active.
+
+Controlled retry:
+
+- The operator disabled Limit IP Address Tracking for the WP3 network.
+- The iPhone retained address `172.16.0.124`.
+- Total DNS outage was re-enabled before the requested pre-outage verifier.
+- Verifier report:
+  `/home/******/wifipumpkin3/reports/wp3-verify-20261203-120514.txt`.
+- `PASS: 16`, `WARN: 0`, `FAIL: 1`.
+- Managed-mode verification failed because `WP3_DNS_OUTAGE` was inserted as
+  INPUT rule 1 and displaced the required first-position
+  `WP3_MITM_INPUT` guard.
+
+**Integration defect:** `wp3-enable-dns-outage.sh` always inserts its INPUT
+hook at position 1. In managed proxy mode, that violates the proxy firewall
+ownership invariant that `WP3_MITM_INPUT` must remain first. The retry must be
+rolled back before any client behavior test. A rule-order correction requires
+separate review, implementation, deployment approval and clean baseline
+verification.
+
+Retry rollback:
+
+- `wp3-disable-dns-outage.sh` reported successful removal.
+- `WP3_DNS_OUTAGE` is absent from `INPUT`, `FORWARD` and the chain list.
+- Limit IP Address Tracking was restored to its original enabled state.
+- Managed-mode verification returned `PASS: 17`, `WARN: 0`, `FAIL: 0`.
+
+Local rule-order correction:
+
+- `wp3-enable-dns-outage.sh` now detects the exact
+  `WP3_MITM_INPUT` INPUT hook before changing outage state.
+- With no managed proxy hook, `WP3_DNS_OUTAGE` remains INPUT rule 1.
+- With one valid managed proxy hook, `WP3_MITM_INPUT` remains rule 1 and
+  `WP3_DNS_OUTAGE` is inserted as rule 2.
+- Duplicate proxy hooks or a displaced first non-outage proxy hook fail before
+  DNS-outage rules are changed.
+- `WP3_DNS_OUTAGE` remains FORWARD rule 1 in every mode.
+- Namespace checks in both DNS-outage helpers now accept either namespace
+  metadata or end-of-line, matching the portal-context correction used by the
+  proxy helpers.
+- Targeted Bash syntax and Git whitespace validation passed.
+- ShellCheck was unavailable and was not installed.
+
+Planned deployment:
+
+1. Copy only `wp3-enable-dns-outage.sh` and
+   `wp3-disable-dns-outage.sh` to the Raspberry Pi.
+2. Confirm local and remote checksums and executable modes.
+3. Run remote Bash syntax checks without changing firewall state.
+4. Re-run managed-mode verification before enabling outage.
+5. Apply total mode and verify `WP3_MITM_INPUT` is INPUT rule 1,
+   `WP3_DNS_OUTAGE` is INPUT rule 2 and FORWARD rule 1.
+6. Run `wp3-verify.sh`; it must remain `PASS: 17`, `WARN: 0`, `FAIL: 0`
+   before any Safari behavior test.
+
+Deployment rollback:
+
+1. Disable any active outage with `wp3-disable-dns-outage.sh`.
+2. Restore the current Raspberry Pi copies of both DNS-outage helpers from
+   timestamped backups.
+3. Confirm no outage hooks or chain remain.
+4. Re-run managed-mode verification and require a clean `17/0/0` result.
+
+The correction is local only and awaits deployment approval. No outage mode is
+active.
+
+Approved deployment completed:
+
+- Backed up the previous Pi helpers as:
+  - `wp3-enable-dns-outage.sh.bak-20261203-121045`
+  - `wp3-disable-dns-outage.sh.bak-20261203-121045`
+- Deployed only the two corrected DNS-outage helpers.
+- Confirmed both deployed files are executable mode `0755`.
+- Remote Bash syntax validation passed.
+- Local and Pi SHA256 matched:
+  - enable:
+    `8705d047001bbbda1da5e7c1743288102aad9063ff39f58c87f1000a2150425a`
+  - disable:
+    `713fe5c04a0f8245da0ae0a2e5ab54231953ca89349b343e890eec81599f05d9`
+- Deployment did not run either helper or change firewall/runtime state.
+
+The clean pre-retry verifier remains pending. No outage mode is active.
+
+Clean pre-retry verification:
+
+- Report:
+  `/home/******/wifipumpkin3/reports/wp3-verify-20261203-121122.txt`.
+- `PASS: 17`, `WARN: 0`, `FAIL: 0`.
+- The operator approved a corrected total-mode retry with Limit IP Address
+  Tracking disabled.
+- No outage mode was active when approval was granted.
+
+Corrected total-mode ordering verification:
+
+- Limit IP Address Tracking was disabled for the controlled retry.
+- Total mode was enabled for `172.16.0.124`.
+- `WP3_MITM_INPUT` remained INPUT rule 1.
+- `WP3_DNS_OUTAGE` was INPUT rule 2.
+- `WP3_DNS_OUTAGE` was FORWARD rule 1.
+- Its UDP/53, TCP/53 and TCP/853 drop rules were present with zero counters
+  before client behavior testing.
+- Managed-mode verifier report:
+  `/home/******/wifipumpkin3/reports/wp3-verify-20261203-121323.txt`.
+- `PASS: 17`, `WARN: 0`, `FAIL: 0`.
+
+**Rule-order correction result:** Pass. The corrected total outage and managed
+proxy firewall invariants coexist consistently. Total outage remains active
+for the controlled Safari behavior test.
+
+Corrected total-mode Safari behavior:
+
+- Safari attempted the fresh URL
+  `http://104-20-22-8.nip.io/?wp3=totalretry1214`.
+- With Limit IP Address Tracking disabled, the URL timed out as expected.
+- The portal remained reachable directly at `172.16.0.1:8080`.
+- `WP3_DNS_OUTAGE` counters increased to:
+  - UDP/53: 102 packets, 7,014 bytes dropped.
+  - TCP/53: 0 packets.
+  - TCP/853: 20 packets, 1,280 bytes dropped.
+- The current mitmproxy log contained no `totalretry1214` flow.
+
+**Controlled total-mode behavior result:** Pass with Limit IP Address Tracking
+disabled. The earlier enabled-setting test bypassed the documented DNS and DoT
+controls, while this disabled-setting test timed out. This isolates that
+setting as the changed variable but does not establish the exact Apple
+resolution or request mechanism.
+
+An active-outage verifier remains pending before total-mode rollback.
+
+Active total-mode verifier:
+
+- Report:
+  `/home/******/wifipumpkin3/reports/wp3-verify-20261203-123417.txt`.
+- `PASS: 17`, `WARN: 0`, `FAIL: 0`.
+
+**Corrected total-mode result:** Pass under the controlled condition that
+Limit IP Address Tracking is disabled. Firewall enforcement, portal
+availability, proxy invariants and active-state verification all passed.
+Rollback and recovery remain pending.
+
+Total-mode rollback and recovery:
+
+- The outage helper was disabled.
+- `WP3_DNS_OUTAGE` is absent from `INPUT`, `FORWARD` and the chain list.
+- With Limit IP Address Tracking still disabled, Safari successfully opened
+  `http://www.example.com/?wp3=totalrecovery1235`.
+- Mitmproxy captured matching `GET` and `HEAD` requests from
+  `172.16.0.124` to `172.66.147.243`.
+- Limit IP Address Tracking was restored to its original enabled state.
+- Recovery verifier report:
+  `/home/******/wifipumpkin3/reports/wp3-verify-20261203-123728.txt`.
+- `PASS: 17`, `WARN: 0`, `FAIL: 0`.
+
+**Total-mode rollback result:** Pass. The system is back at a healthy managed
+baseline with no DNS outage active.
+
+### Google-provider DNS-outage test
+
+Controlled baseline:
+
+- Limit IP Address Tracking was disabled.
+- The iPhone was configured with only `8.8.8.8` and `8.8.4.4` as manual DNS
+  servers.
+- Safari successfully opened
+  `http://www.example.org/?wp3=googlebaseline1240`.
+- Mitmproxy captured matching `GET` and `HEAD` requests from
+  `172.16.0.124` to `104.20.26.136`.
+- Baseline verifier report:
+  `/home/******/wifipumpkin3/reports/wp3-verify-20261203-133734.txt`.
+- `PASS: 17`, `WARN: 0`, `FAIL: 0`.
+
+**Google baseline result:** Pass. Direct Google DNS configuration, fresh HTTP
+resolution/proxying and managed mode are healthy before provider blocking.
+Google outage mode has not yet been enabled.
+
+Google-mode pre-behavior verification:
+
+- Google mode was enabled for `172.16.0.124`.
+- `WP3_MITM_INPUT` remained INPUT rule 1.
+- `WP3_DNS_OUTAGE` was INPUT rule 2 and FORWARD rule 1.
+- Client-scoped DROP rules were present for `8.8.8.8` and `8.8.4.4`.
+- Both provider counters were zero before client behavior testing.
+- Verifier report:
+  `/home/******/wifipumpkin3/reports/wp3-verify-20261203-133912.txt`.
+- `PASS: 17`, `WARN: 0`, `FAIL: 0`.
+
+Google mode remains active for the controlled Safari behavior test.
+
+Google-mode behavior:
+
+- Safari attempted
+  `http://104-20-25-136.nip.io/?wp3=googleblock1340`.
+- The fresh hostname timed out as expected.
+- The portal remained reachable at `172.16.0.1:8080`.
+- Provider DROP counters increased to:
+  - `8.8.8.8`: 161 packets, 10,930 bytes.
+  - `8.8.4.4`: 143 packets, 9,237 bytes.
+- The current mitmproxy log contained no `googleblock1340` flow.
+- Active-mode verifier report:
+  `/home/******/wifipumpkin3/reports/wp3-verify-20261203-134210.txt`.
+- `PASS: 17`, `WARN: 0`, `FAIL: 0`.
+
+**Google-mode behavior result:** Pass. Both configured Google resolver
+addresses were blocked, fresh resolution timed out, portal access survived and
+managed proxy state remained consistent. Rollback and recovery remain pending.
+
+Google-mode recovery:
+
+- Safari successfully opened
+  `http://www.example.net/?wp3=googlerecovery1343`.
+- Mitmproxy captured the matching request from `172.16.0.124` to
+  `104.20.21.8`.
+- The iPhone was restored to Automatic DNS with Limit IP Address Tracking
+  enabled.
+- Recovery verifier report:
+  `/home/******/wifipumpkin3/reports/wp3-verify-20261203-134405.txt`.
+- `PASS: 17`, `WARN: 0`, `FAIL: 0`.
+- Explicit hook and chain absence evidence remains pending because the
+  operator did not confirm those checks.
+
+Cloudflare mode must not start until Google-mode firewall removal is explicitly
+verified.
+
+Google-mode firewall removal verification:
+
+- `WP3_DNS_OUTAGE` is absent from `INPUT`.
+- `WP3_DNS_OUTAGE` is absent from `FORWARD`.
+- The `WP3_DNS_OUTAGE` chain is absent.
+
+**Google-mode rollback result:** Pass. Provider blocking was removed, direct
+Google DNS recovered before iPhone settings were restored, managed mode is
+clean and no outage state remains.
+
+### Remaining provider-mode scope decision
+
+The operator chose to skip both:
+
+- Cloudflare-only mode (`1.1.1.1`, `1.0.0.1`);
+- combined Google and Cloudflare mode.
+
+These modes are not recorded as passing tests. They were intentionally not
+executed because the shared client-scoped destination-blocking mechanism,
+managed-mode rule ordering, timeout behavior and rollback were already proven
+with Google mode. No Cloudflare or combined-mode firewall mutation occurred.
+
+Step 5 now requires only final managed shutdown and stopped-state verification.
+The total-mode Limit IP Address Tracking bypass remains a documented
+limitation: with the setting enabled, Safari reached Cloudflare despite
+documented UDP/53 and TCP/853 drops; with it disabled, total mode timed out as
+designed.
+
+### Final integrated shutdown
+
+The operator approved and ran `wp3-stop.sh`.
+
+- Before-stop baseline:
+  `/home/******/wifipumpkin3/baseline/current-20261203-140209`.
+- Every owned per-client proxy redirect and INPUT accept was removed first.
+- The exact managed mitmproxy process stopped.
+- `WP3_MITM_INPUT` and its INPUT hook were removed.
+- The Step 2 NAT base chain was intentionally retained.
+- WP3 received Ctrl+C through its tmux session.
+- After-stop baseline:
+  `/home/******/wifipumpkin3/baseline/current-20261203-140229`.
+- The stop operation completed without errors.
+- Network-isolation infrastructure was not modified.
+
+Final stopped-state firewall, listener and namespace verification remains
+pending.
+
+Final stopped-state verification:
+
+- Managed-mode marker is absent.
+- Mitmdump PID file is absent.
+- Port `8081` has no listener.
+- `WP3_MITM_INPUT` and its INPUT hook are absent.
+- `WP3_MITM` exists and contains only `RETURN`.
+- `WP3_DNS_OUTAGE` is absent.
+- `wp3-ns` exists.
+- `wlan2` exists inside `wp3-ns`; its stopped state is `NO-CARRIER`,
+  administratively up and operationally down.
+
+**Step 5 result:** Complete with documented scope and limitation.
+
+- Managed proxy mode and DNS-outage firewall controls coexist after the
+  INPUT-rule ordering correction.
+- Total outage passed with Limit IP Address Tracking disabled.
+- With Limit IP Address Tracking enabled, Safari bypassed conventional DNS and
+  DoT blocking; the exact Apple resolution/request mechanism was not
+  established.
+- Google-provider mode passed, including baseline, enforcement, portal
+  availability, managed consistency, rollback and recovery.
+- Cloudflare-only and combined-provider modes were intentionally skipped by
+  operator decision and are not recorded as passing tests.
+- Final redirect-first shutdown restored the stopped Step 2 base state.
+
+**Step 5 status:** Complete. Step 6 airgap and domain-policy adaptation must
+account for transparent proxy traffic becoming local INPUT plus
+proxy-originated OUTPUT traffic.

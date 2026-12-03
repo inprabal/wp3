@@ -10,7 +10,7 @@ if [[ $EUID -ne 0 ]]; then
     exit 1
 fi
 
-if ! ip netns list | grep -q "^${NS}[[:space:]]"; then
+if ! ip netns list | grep -Eq "^${NS}([[:space:]]|$)"; then
     echo "ERROR: Network namespace $NS does not exist."
     exit 1
 fi

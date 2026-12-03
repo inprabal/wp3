@@ -4,6 +4,7 @@ set -euo pipefail
 
 NS="wp3-ns"
 CHAIN="WP3_DNS_OUTAGE"
+MITM_INPUT_CHAIN="WP3_MITM_INPUT"
 CLIENT="${1:-}"
 MODE="${2:-total}"
 
@@ -54,7 +55,7 @@ if not ipaddress.ip_address("172.16.0.100") <= ip <= ipaddress.ip_address("172.1
     raise SystemExit("Client IP must be within 172.16.0.100-172.16.0.150")
 PY
 
-if ! ip netns list | grep -q "^${NS}[[:space:]]"; then
+if ! ip netns list | grep -Eq "^${NS}([[:space:]]|$)"; then
     echo "ERROR: Network namespace $NS does not exist."
     exit 1
 fi
@@ -65,6 +66,36 @@ for base_chain in INPUT FORWARD; do
         exit 1
     fi
 done
+
+mitm_input_hook_count="$(
+    ip netns exec "$NS" iptables -w -S INPUT |
+        awk -v rule="-A INPUT -j $MITM_INPUT_CHAIN" \
+            '$0 == rule { count += 1 } END { print count + 0 }'
+)"
+input_position=1
+
+case "$mitm_input_hook_count" in
+    0)
+        ;;
+    1)
+        first_non_outage_rule="$(
+            ip netns exec "$NS" iptables -w -S INPUT |
+                awk -v outage_rule="-A INPUT -j $CHAIN" \
+                    '$1 == "-A" && $2 == "INPUT" && $0 != outage_rule { print; exit }'
+        )"
+        if [[ "$first_non_outage_rule" != "-A INPUT -j $MITM_INPUT_CHAIN" ]]; then
+            echo "ERROR: $MITM_INPUT_CHAIN must be the first non-outage INPUT rule." >&2
+            echo "No DNS-outage rules were changed." >&2
+            exit 1
+        fi
+        input_position=2
+        ;;
+    *)
+        echo "ERROR: INPUT has duplicate $MITM_INPUT_CHAIN hooks." >&2
+        echo "No DNS-outage rules were changed." >&2
+        exit 1
+        ;;
+esac
 
 ip netns exec "$NS" iptables -w -N "$CHAIN" 2>/dev/null || true
 ip netns exec "$NS" iptables -w -F "$CHAIN"
@@ -102,10 +133,12 @@ for base_chain in INPUT FORWARD; do
         ip netns exec "$NS" iptables -w \
             -D "$base_chain" -j "$CHAIN"
     done
-
-    ip netns exec "$NS" iptables -w \
-        -I "$base_chain" 1 -j "$CHAIN"
 done
+
+ip netns exec "$NS" iptables -w \
+    -I INPUT "$input_position" -j "$CHAIN"
+ip netns exec "$NS" iptables -w \
+    -I FORWARD 1 -j "$CHAIN"
 
 echo
 echo "DNS outage mode '$MODE' is active for $CLIENT."
@@ -119,7 +152,12 @@ else
     printf '  - %s\n' "${TARGETS[@]}"
 fi
 echo
-echo "The chain is attached to INPUT and FORWARD."
+if (( input_position == 2 )); then
+    echo "The chain is INPUT rule 2 after $MITM_INPUT_CHAIN."
+else
+    echo "The chain is INPUT rule 1."
+fi
+echo "The chain is FORWARD rule 1."
 echo "Run sudo ./wp3-disable-dns-outage.sh to restore DNS."
 echo
 ip netns exec "$NS" iptables -w \
