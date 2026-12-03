@@ -4,6 +4,11 @@ set -euo pipefail
 
 NS="wp3-ns"
 CLIENT="${1:-}"
+ROOT="${WP3_ROOT:-/home/kali/wifipumpkin3}"
+PROXY_STATE_DIR="$ROOT/mitmproxy/.state"
+PROXY_MARKER="$PROXY_STATE_DIR/mode-active"
+PROXY_LOCK="$PROXY_STATE_DIR/mode.lock"
+PROXY_FIREWALL="$ROOT/mitmproxy/wp3-mitmproxy-firewall.sh"
 
 if [[ $EUID -ne 0 ]]; then
     echo "Run with sudo: sudo $0 <client-ip>"
@@ -58,6 +63,26 @@ remove_rule() {
 }
 
 echo "Revoking WP3 authorization for $CLIENT..."
+
+if [[ -f "$PROXY_MARKER" ]] ||
+   ip netns exec "$NS" iptables -t nat -C WP3_MITM \
+       -s "$CLIENT/32" -p tcp --dport 80 \
+       -j REDIRECT --to-ports 8081 2>/dev/null ||
+   ip netns exec "$NS" iptables -C WP3_MITM_INPUT \
+       -i wlan2 -s "$CLIENT/32" -p tcp --dport 8081 \
+       -m conntrack --ctorigdstport 80 -j ACCEPT 2>/dev/null; then
+    if [[ ! -x "$PROXY_FIREWALL" ]]; then
+        echo "ERROR: Proxy routing exists but its firewall helper is unavailable." >&2
+        exit 1
+    fi
+
+    exec 9>"$PROXY_LOCK"
+    if ! flock -w 3 -x 9; then
+        echo "ERROR: Timed out waiting for the proxy-mode lifecycle lock." >&2
+        exit 1
+    fi
+    "$PROXY_FIREWALL" disable-http "$CLIENT" --apply
+fi
 
 remove_rule filter WP3_AUTH \
     -s "$CLIENT/32" -o veth-wp3-ns -j ACCEPT

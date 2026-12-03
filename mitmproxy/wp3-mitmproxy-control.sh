@@ -75,7 +75,7 @@ validate_environment() {
         echo "ERROR: Runtime user does not exist: $RUN_USER" >&2
         exit 1
     }
-    "$IP_BIN" netns list | grep -q "^${NS}[[:space:]]" || {
+    "$IP_BIN" netns list | grep -Eq "^${NS}([[:space:]]|$)" || {
         echo "ERROR: Network namespace does not exist: $NS" >&2
         exit 1
     }

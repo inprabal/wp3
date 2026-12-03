@@ -7,6 +7,16 @@ set -euo pipefail
 ROOT="/home/kali/wifipumpkin3"
 NS="wp3-ns"
 LOGDIR="/var/log/wp3"
+PROXY_MODE="portal"
+PROXY_MODE_HELPER="$ROOT/mitmproxy/wp3-mitmproxy-mode.sh"
+
+if [[ $# -gt 1 ]] || [[ $# -eq 1 && "$1" != "mitmproxy" ]]; then
+    echo "Usage: bash $0 [mitmproxy]"
+    exit 2
+fi
+if [[ "${1:-}" == "mitmproxy" ]]; then
+    PROXY_MODE="mitmproxy"
+fi
 
 if [[ $EUID -eq 0 ]]; then
     echo "Run as kali: bash ~/wifipumpkin3/wp3-start.sh"
@@ -24,6 +34,18 @@ capture() {
 
 capture "BEFORE START"
 sudo -v
+
+if [[ "$PROXY_MODE" == "portal" ]] &&
+   { sudo test -f "$ROOT/mitmproxy/.state/mode-active" ||
+     sudo env WP3_MITMPROXY_HOST=0.0.0.0 \
+         "$ROOT/mitmproxy/wp3-mitmproxy-control.sh" status >/dev/null 2>&1 ||
+     sudo ip netns exec "$NS" iptables -S WP3_MITM_INPUT >/dev/null 2>&1 ||
+     sudo ip netns exec "$NS" iptables -t nat -S WP3_MITM 2>/dev/null |
+         grep -q -- '--to-ports 8081'; }; then
+    echo "ERROR: mitmproxy runtime state is already active."
+    echo "Run bash $ROOT/wp3-stop.sh before starting portal-only mode."
+    exit 1
+fi
 
 sudo ip netns list | grep -q "^${NS}[[:space:]]" || {
     echo "ERROR: Namespace $NS does not exist."
@@ -101,6 +123,9 @@ sudo bash "$ROOT/wp3-portal-firewall.sh"
 # 4. Authorised-client forwarding policy.
 sudo bash "$ROOT/wp3-internet-firewall.sh"
 
+# 5. Empty mitmproxy base chain for both portal-only and proxy modes.
+sudo "$ROOT/mitmproxy/wp3-mitmproxy-firewall.sh" apply --apply
+
 echo
 echo "Starting Flask captive portal..."
 
@@ -111,6 +136,19 @@ else
 fi
 
 sleep 3
+
+if [[ "$PROXY_MODE" == "mitmproxy" ]]; then
+    echo
+    echo "Starting protected per-client mitmproxy mode..."
+    if ! sudo "$PROXY_MODE_HELPER" start; then
+        echo "ERROR: mitmproxy mode failed to start."
+        echo "Captive portal services remain in safe portal-only mode."
+        exit 1
+    fi
+else
+    echo
+    echo "Portal-only mode selected; mitmproxy was not started."
+fi
 
 echo
 echo "===== FIREWALL VERIFICATION ====="
@@ -131,4 +169,5 @@ capture "AFTER START"
 
 echo
 echo "WP3 startup and firewall initialization completed."
+echo "Mode: $PROXY_MODE"
 echo "Host isolation infrastructure was not modified."

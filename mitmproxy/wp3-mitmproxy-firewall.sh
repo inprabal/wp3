@@ -20,6 +20,12 @@ Usage:
   sudo $(basename "$0") apply [--apply]
   sudo $(basename "$0") remove [--apply]
   sudo $(basename "$0") status
+  sudo $(basename "$0") verify-base
+  sudo $(basename "$0") verify-mode
+  sudo $(basename "$0") prepare-mode [--apply]
+  sudo $(basename "$0") sync-http [--apply]
+  sudo $(basename "$0") disable-all-http [--apply]
+  sudo $(basename "$0") unprepare-mode [--apply]
   sudo $(basename "$0") prepare-http <client-ip> [--apply]
   sudo $(basename "$0") enable-http <client-ip> [--apply]
   sudo $(basename "$0") disable-http <client-ip> [--apply]
@@ -30,7 +36,7 @@ EOF
 }
 
 case "$ACTION" in
-    apply|remove)
+    apply|remove|prepare-mode|sync-http|disable-all-http|unprepare-mode)
         if [[ "${2:-}" == "--apply" ]]; then
             MODE="APPLY"
         elif [[ $# -gt 1 ]]; then
@@ -38,7 +44,7 @@ case "$ACTION" in
             exit 2
         fi
         ;;
-    status)
+    status|verify-base|verify-mode)
         if [[ $# -gt 1 ]]; then
             usage >&2
             exit 2
@@ -68,7 +74,7 @@ if [[ $EUID -ne 0 ]]; then
     exit 1
 fi
 
-if ! ip netns list | grep -q "^${NS}[[:space:]]"; then
+if ! ip netns list | grep -Eq "^${NS}([[:space:]]|$)"; then
     echo "ERROR: Network namespace does not exist: $NS" >&2
     exit 1
 fi
@@ -176,6 +182,38 @@ client_input_accept_count() {
         true
 }
 
+prepared_clients() {
+    if ! input_chain_exists; then
+        return
+    fi
+    iptables_ns -S "$INPUT_CHAIN" |
+        sed -nE \
+            "s/^-A $INPUT_CHAIN -s ([0-9.]+)\\/32 -i $AP -p tcp -m tcp --dport $PROXY_PORT -m conntrack --ctorigdstport 80 -j ACCEPT$/\\1/p"
+}
+
+redirected_clients() {
+    if ! chain_exists; then
+        return
+    fi
+    iptables_ns -t nat -S "$CHAIN" |
+        sed -nE \
+            "s/^-A $CHAIN -s ([0-9.]+)\\/32 -p tcp -m tcp --dport 80 -j REDIRECT --to-ports $PROXY_PORT$/\\1/p"
+}
+
+authorized_clients() {
+    local client
+
+    iptables_ns -S "$AUTH_CHAIN" |
+        sed -nE \
+            "s/^-A $AUTH_CHAIN -s ([0-9.]+)\\/32 -o $UPLINK -j ACCEPT$/\\1/p" |
+        while IFS= read -r client; do
+            if iptables_ns -t nat -C "$CAPTIVE_CHAIN" \
+                -s "$client/32" -j RETURN 2>/dev/null; then
+                printf '%s\n' "$client"
+            fi
+        done
+}
+
 direct_reject_exists() {
     iptables_ns -C "$INPUT_CHAIN" \
         -i "$AP" -p tcp --dport "$PROXY_PORT" \
@@ -219,36 +257,20 @@ validate_captive_prerequisites() {
     fi
 }
 
+client_is_authorized() {
+    local client="$1"
+
+    iptables_ns -C "$AUTH_CHAIN" \
+        -s "$client/32" -o "$UPLINK" -j ACCEPT 2>/dev/null &&
+        iptables_ns -t nat -C "$CAPTIVE_CHAIN" \
+            -s "$client/32" -j RETURN 2>/dev/null
+}
+
 validate_authorized_client() {
-    if ! iptables_ns -C "$AUTH_CHAIN" \
-        -s "$CLIENT/32" -o "$UPLINK" -j ACCEPT 2>/dev/null; then
-        echo "ERROR: $CLIENT is not authorized in $AUTH_CHAIN." >&2
+    if ! client_is_authorized "$CLIENT"; then
+        echo "ERROR: $CLIENT is not fully authorized in $AUTH_CHAIN and $CAPTIVE_CHAIN." >&2
         exit 1
     fi
-
-    if ! iptables_ns -t nat -C "$CAPTIVE_CHAIN" \
-        -s "$CLIENT/32" -j RETURN 2>/dev/null; then
-        echo "ERROR: $CLIENT has no captive bypass in $CAPTIVE_CHAIN." >&2
-        exit 1
-    fi
-}
-
-prepared_client() {
-    if ! input_chain_exists; then
-        return
-    fi
-    iptables_ns -S "$INPUT_CHAIN" |
-        sed -nE \
-            "s/^-A $INPUT_CHAIN -s ([0-9.]+)\\/32 -i $AP -p tcp -m tcp --dport $PROXY_PORT -m conntrack --ctorigdstport 80 -j ACCEPT$/\\1/p"
-}
-
-redirected_client() {
-    if ! chain_exists; then
-        return
-    fi
-    iptables_ns -t nat -S "$CHAIN" |
-        sed -nE \
-            "s/^-A $CHAIN -s ([0-9.]+)\\/32 -p tcp -m tcp --dport 80 -j REDIRECT --to-ports $PROXY_PORT$/\\1/p"
 }
 
 validate_owned_rules() {
@@ -420,8 +442,22 @@ verify_nat_base() {
     fi
 }
 
-verify_prepared_state() {
-    local prepared input_line last_rule
+verify_mode_prepared() {
+    local client
+
+    verify_mode_structure || return 1
+
+    while IFS= read -r client; do
+        [[ -z "$client" ]] && continue
+        if ! client_is_authorized "$client"; then
+            echo "ERROR: INPUT protection exists for unauthorized client $client." >&2
+            return 1
+        fi
+    done < <(prepared_clients)
+}
+
+verify_mode_structure() {
+    local input_line last_rule rule_count
 
     verify_nat_base || return 1
 
@@ -440,21 +476,14 @@ verify_prepared_state() {
         return 1
     fi
 
-    prepared="$(prepared_client)"
-    if [[ "$prepared" != "$CLIENT" ]] ||
-       (( $(client_input_accept_count) != 1 )); then
-        echo "ERROR: $INPUT_CHAIN is not prepared for $CLIENT." >&2
-        return 1
-    fi
-
-    client_input_accept_exists || return 1
     direct_reject_exists || return 1
     input_return_exists || return 1
 
-    if (( $(
+    rule_count="$(
         iptables_ns -S "$INPUT_CHAIN" | grep -c '^-A ' || true
-    ) != 3 )); then
-        echo "ERROR: $INPUT_CHAIN must contain exactly three rules." >&2
+    )"
+    if (( rule_count != $(client_input_accept_count) + 2 )); then
+        echo "ERROR: $INPUT_CHAIN contains an unexpected number of rules." >&2
         return 1
     fi
 
@@ -465,18 +494,41 @@ verify_prepared_state() {
     fi
 }
 
-verify_enabled_state() {
-    local redirected
+verify_client_enabled() {
+    verify_mode_prepared || return 1
 
-    verify_prepared_state || return 1
+    client_input_accept_exists || return 1
+    client_redirect_exists || return 1
+}
 
-    redirected="$(redirected_client)"
-    if [[ "$redirected" != "$CLIENT" ]] ||
-       (( $(client_redirect_count) != 1 )); then
-        echo "ERROR: $CHAIN is not enabled only for $CLIENT." >&2
+verify_active_mode() {
+    local client
+
+    validate_owned_rules
+    verify_mode_prepared
+    if ! proxy_listener_ready; then
+        echo "ERROR: Expected proxy listener is absent at 0.0.0.0:$PROXY_PORT." >&2
         return 1
     fi
-    client_redirect_exists || return 1
+    if (( $(client_redirect_count) != $(client_input_accept_count) )); then
+        echo "ERROR: Per-client redirect and INPUT accept counts differ." >&2
+        return 1
+    fi
+
+    while IFS= read -r client; do
+        [[ -z "$client" ]] && continue
+        CLIENT="$client"
+        validate_authorized_client
+        client_input_accept_exists || return 1
+    done < <(redirected_clients)
+
+    while IFS= read -r client; do
+        [[ -z "$client" ]] && continue
+        CLIENT="$client"
+        client_redirect_exists || return 1
+    done < <(prepared_clients)
+
+    echo "WP3 mitmproxy firewall mode is active and consistent."
 }
 
 apply_chain() {
@@ -585,34 +637,71 @@ remove_chain() {
     echo "$CHAIN removal completed."
 }
 
-prepare_http() {
-    local existing_prepared
+install_mode_rules() {
+    iptables_ns -N "$INPUT_CHAIN"
+    iptables_ns -A "$INPUT_CHAIN" \
+        -i "$AP" -p tcp --dport "$PROXY_PORT" \
+        -j REJECT --reject-with tcp-reset
+    iptables_ns -A "$INPUT_CHAIN" -j RETURN
+    iptables_ns -I INPUT 1 -j "$INPUT_CHAIN"
+}
 
+prepare_mode() {
+    validate_captive_prerequisites
+    validate_owned_rules
+    verify_nat_base
+
+    echo "WP3 mitmproxy mode preparation"
+    echo "Mode: $MODE"
+    echo
+    echo "Planned changes:"
+    echo "  - Create $INPUT_CHAIN and place its hook first in INPUT."
+    echo "  - Reject direct $AP connections to local port $PROXY_PORT."
+    echo "  - Keep per-client accepts and NAT redirects empty."
+
+    if [[ "$MODE" == "DRY-RUN" ]]; then
+        echo
+        echo "No firewall rules were changed."
+        echo "Run with 'prepare-mode --apply' to execute."
+        return
+    fi
+
+    if input_chain_exists; then
+        verify_mode_prepared
+        echo
+        echo "$INPUT_CHAIN is already prepared."
+        return
+    fi
+
+    install_mode_rules
+    if ! verify_mode_prepared; then
+        while input_hook_exists; do
+            iptables_ns -D INPUT -j "$INPUT_CHAIN" || true
+        done
+        iptables_ns -F "$INPUT_CHAIN" 2>/dev/null || true
+        iptables_ns -X "$INPUT_CHAIN" 2>/dev/null || true
+        echo "ERROR: Mode preparation failed and was rolled back." >&2
+        exit 1
+    fi
+
+    echo
+    echo "HTTP proxy mode protection prepared."
+}
+
+prepare_http() {
     validate_client
     validate_captive_prerequisites
     validate_owned_rules
     verify_nat_base
     validate_authorized_client
 
-    if (( $(client_redirect_count) != 0 )); then
-        echo "ERROR: Disable existing HTTP redirects before preparation." >&2
-        exit 1
-    fi
-
-    existing_prepared="$(prepared_client)"
-    if [[ -n "$existing_prepared" && "$existing_prepared" != "$CLIENT" ]]; then
-        echo "ERROR: INPUT protection is already prepared for $existing_prepared." >&2
-        exit 1
-    fi
-
     echo "WP3 mitmproxy HTTP preparation"
     echo "Mode: $MODE"
     echo "Client: $CLIENT"
     echo
     echo "Planned changes:"
-    echo "  - Create $INPUT_CHAIN and place its hook first in INPUT."
-    echo "  - Allow redirected original TCP/80 from $CLIENT to local port $PROXY_PORT."
-    echo "  - Reject direct $AP connections to local port $PROXY_PORT."
+    echo "  - Prepare protected proxy mode if needed."
+    echo "  - Allow redirected original TCP/80 from $CLIENT to port $PROXY_PORT."
     echo "  - Do not create a NAT redirect."
 
     if [[ "$MODE" == "DRY-RUN" ]]; then
@@ -622,57 +711,33 @@ prepare_http() {
         return
     fi
 
-    if input_chain_exists && verify_prepared_state 2>/dev/null; then
-        echo
-        echo "$INPUT_CHAIN is already prepared correctly for $CLIENT."
-        return
+    if input_chain_exists; then
+        verify_mode_prepared
+    else
+        install_mode_rules
+    fi
+    if ! client_input_accept_exists; then
+        iptables_ns -I "$INPUT_CHAIN" 1 \
+            -i "$AP" -s "$CLIENT/32" \
+            -p tcp --dport "$PROXY_PORT" \
+            -m conntrack --ctorigdstport 80 \
+            -j ACCEPT
     fi
 
-    iptables_ns -N "$INPUT_CHAIN" 2>/dev/null || true
-    iptables_ns -F "$INPUT_CHAIN"
-    iptables_ns -A "$INPUT_CHAIN" \
-        -i "$AP" -s "$CLIENT/32" \
-        -p tcp --dport "$PROXY_PORT" \
-        -m conntrack --ctorigdstport 80 \
-        -j ACCEPT
-    iptables_ns -A "$INPUT_CHAIN" \
-        -i "$AP" -p tcp --dport "$PROXY_PORT" \
-        -j REJECT --reject-with tcp-reset
-    iptables_ns -A "$INPUT_CHAIN" -j RETURN
-
-    while input_hook_exists; do
-        iptables_ns -D INPUT -j "$INPUT_CHAIN"
-    done
-    iptables_ns -I INPUT 1 -j "$INPUT_CHAIN"
-
-    if ! verify_prepared_state; then
-        while input_hook_exists; do
-            iptables_ns -D INPUT -j "$INPUT_CHAIN" || true
-        done
-        iptables_ns -F "$INPUT_CHAIN" 2>/dev/null || true
-        iptables_ns -X "$INPUT_CHAIN" 2>/dev/null || true
-        echo "ERROR: HTTP preparation failed and was rolled back." >&2
-        exit 1
-    fi
-
+    verify_mode_prepared
+    client_input_accept_exists
     echo
     echo "HTTP INPUT protection prepared for $CLIENT."
 }
 
 enable_http() {
-    local existing_redirect
+    local accept_added=0 redirect_added=0
 
     validate_client
     validate_captive_prerequisites
     validate_owned_rules
     validate_authorized_client
-    verify_prepared_state
-
-    existing_redirect="$(redirected_client)"
-    if [[ -n "$existing_redirect" && "$existing_redirect" != "$CLIENT" ]]; then
-        echo "ERROR: HTTP redirect is already enabled for $existing_redirect." >&2
-        exit 1
-    fi
+    verify_mode_prepared
 
     if ! proxy_listener_ready; then
         echo "ERROR: Expected proxy listener is absent at 0.0.0.0:$PROXY_PORT." >&2
@@ -683,8 +748,9 @@ enable_http() {
     echo "Mode: $MODE"
     echo "Client: $CLIENT"
     echo
-    echo "Planned change:"
-    echo "  - Redirect authorized TCP/80 from $CLIENT to local port $PROXY_PORT."
+    echo "Planned changes:"
+    echo "  - Allow redirected original TCP/80 from $CLIENT to port $PROXY_PORT."
+    echo "  - Redirect authorized TCP/80 from $CLIENT to port $PROXY_PORT."
 
     if [[ "$MODE" == "DRY-RUN" ]]; then
         echo
@@ -693,28 +759,61 @@ enable_http() {
         return
     fi
 
-    if client_redirect_exists && verify_enabled_state 2>/dev/null; then
-        echo
-        echo "HTTP redirect is already enabled correctly for $CLIENT."
-        return
+    if ! client_input_accept_exists; then
+        iptables_ns -I "$INPUT_CHAIN" 1 \
+            -i "$AP" -s "$CLIENT/32" \
+            -p tcp --dport "$PROXY_PORT" \
+            -m conntrack --ctorigdstport 80 \
+            -j ACCEPT
+        accept_added=1
+    fi
+    if ! client_redirect_exists; then
+        iptables_ns -t nat -I "$CHAIN" 1 \
+            -s "$CLIENT/32" -p tcp --dport 80 \
+            -j REDIRECT --to-ports "$PROXY_PORT"
+        redirect_added=1
     fi
 
-    iptables_ns -t nat -I "$CHAIN" 1 \
-        -s "$CLIENT/32" -p tcp --dport 80 \
-        -j REDIRECT --to-ports "$PROXY_PORT"
-
-    if ! verify_enabled_state; then
-        while client_redirect_exists; do
-            iptables_ns -t nat -D "$CHAIN" \
-                -s "$CLIENT/32" -p tcp --dport 80 \
-                -j REDIRECT --to-ports "$PROXY_PORT" || true
-        done
-        echo "ERROR: HTTP redirect failed and was rolled back." >&2
+    if ! verify_client_enabled; then
+        if (( redirect_added )); then
+            while client_redirect_exists; do
+                iptables_ns -t nat -D "$CHAIN" \
+                    -s "$CLIENT/32" -p tcp --dport 80 \
+                    -j REDIRECT --to-ports "$PROXY_PORT" || true
+            done
+        fi
+        if (( accept_added )); then
+            while client_input_accept_exists; do
+                iptables_ns -D "$INPUT_CHAIN" \
+                    -i "$AP" -s "$CLIENT/32" \
+                    -p tcp --dport "$PROXY_PORT" \
+                    -m conntrack --ctorigdstport 80 \
+                    -j ACCEPT || true
+            done
+        fi
+        echo "ERROR: HTTP enable failed and was rolled back." >&2
         exit 1
     fi
 
     echo
     echo "HTTP redirect enabled for $CLIENT."
+}
+
+disable_client_rules() {
+    while client_redirect_exists; do
+        iptables_ns -t nat -D "$CHAIN" \
+            -s "$CLIENT/32" -p tcp --dport 80 \
+            -j REDIRECT --to-ports "$PROXY_PORT"
+    done
+    if input_chain_exists; then
+        while client_input_accept_exists; do
+            iptables_ns -D "$INPUT_CHAIN" \
+                -i "$AP" -s "$CLIENT/32" \
+                -p tcp --dport "$PROXY_PORT" \
+                -m conntrack --ctorigdstport 80 \
+                -j ACCEPT
+        done
+    fi
 }
 
 disable_http() {
@@ -725,9 +824,10 @@ disable_http() {
     echo "Mode: $MODE"
     echo "Client: $CLIENT"
     echo
-    echo "Planned change:"
+    echo "Planned changes:"
     echo "  - Remove the TCP/80 redirect for $CLIENT."
-    echo "  - Keep INPUT protection until the proxy is stopped."
+    echo "  - Remove the matching INPUT accept."
+    echo "  - Keep mode-level direct-port rejection active."
 
     if [[ "$MODE" == "DRY-RUN" ]]; then
         echo
@@ -736,46 +836,104 @@ disable_http() {
         return
     fi
 
-    while client_redirect_exists; do
-        iptables_ns -t nat -D "$CHAIN" \
-            -s "$CLIENT/32" -p tcp --dport 80 \
-            -j REDIRECT --to-ports "$PROXY_PORT"
-    done
-
-    if client_redirect_exists; then
-        echo "ERROR: Failed to remove the HTTP redirect for $CLIENT." >&2
+    disable_client_rules
+    if client_redirect_exists || client_input_accept_exists; then
+        echo "ERROR: Failed to remove HTTP proxy rules for $CLIENT." >&2
         exit 1
     fi
 
     echo
-    echo "HTTP redirect disabled for $CLIENT."
+    echo "HTTP proxy rules disabled for $CLIENT."
 }
 
-unprepare_http() {
-    local existing_prepared
+sync_http() {
+    local client
 
-    validate_client
+    validate_captive_prerequisites
+    validate_owned_rules
+    verify_mode_structure
+    if ! proxy_listener_ready; then
+        echo "ERROR: Expected proxy listener is absent at 0.0.0.0:$PROXY_PORT." >&2
+        exit 1
+    fi
+
+    echo "WP3 mitmproxy authorized-client synchronization"
+    echo "Mode: $MODE"
+    echo "Authorized clients:"
+    authorized_clients | sed 's/^/  - /'
+
+    if [[ "$MODE" == "DRY-RUN" ]]; then
+        echo
+        echo "No firewall rules were changed."
+        echo "Run with 'sync-http --apply' to execute."
+        return
+    fi
+
+    while IFS= read -r client; do
+        [[ -z "$client" ]] && continue
+        if ! client_is_authorized "$client"; then
+            CLIENT="$client"
+            disable_client_rules
+        fi
+    done < <(printf '%s\n%s\n' "$(redirected_clients)" "$(prepared_clients)" | sort -u)
+
+    while IFS= read -r client; do
+        [[ -z "$client" ]] && continue
+        CLIENT="$client"
+        enable_http
+    done < <(authorized_clients)
+
+    echo
+    echo "Authorized-client proxy rules synchronized."
+}
+
+disable_all_http() {
+    local client
+
+    validate_owned_rules
+    echo "WP3 mitmproxy HTTP disable-all"
+    echo "Mode: $MODE"
+    echo
+    echo "Planned change:"
+    echo "  - Remove every owned per-client redirect and INPUT accept."
+    echo "  - Keep mode-level direct-port rejection active."
+
+    if [[ "$MODE" == "DRY-RUN" ]]; then
+        echo
+        echo "No firewall rules were changed."
+        echo "Run with 'disable-all-http --apply' to execute."
+        return
+    fi
+
+    while IFS= read -r client; do
+        [[ -z "$client" ]] && continue
+        CLIENT="$client"
+        disable_client_rules
+    done < <(printf '%s\n%s\n' "$(redirected_clients)" "$(prepared_clients)" | sort -u)
+
+    if (( $(client_redirect_count) != 0 || $(client_input_accept_count) != 0 )); then
+        echo "ERROR: Failed to remove all per-client proxy rules." >&2
+        exit 1
+    fi
+
+    echo
+    echo "All per-client HTTP proxy rules disabled."
+}
+
+unprepare_mode() {
     validate_owned_rules
 
     if (( $(client_redirect_count) != 0 )); then
         echo "ERROR: Disable all HTTP redirects before removing INPUT protection." >&2
         exit 1
     fi
-
     if proxy_listener_ready; then
         echo "ERROR: Stop the 0.0.0.0:$PROXY_PORT listener before removing INPUT protection." >&2
         exit 1
     fi
 
-    existing_prepared="$(prepared_client)"
-    if [[ -n "$existing_prepared" && "$existing_prepared" != "$CLIENT" ]]; then
-        echo "ERROR: INPUT protection belongs to $existing_prepared, not $CLIENT." >&2
-        exit 1
-    fi
-
-    echo "WP3 mitmproxy HTTP preparation removal"
+    echo "WP3 mitmproxy mode preparation removal"
     echo "Mode: $MODE"
-    echo "Client: $CLIENT"
     echo
     echo "Planned changes:"
     echo "  - Remove the INPUT hook to $INPUT_CHAIN."
@@ -785,7 +943,7 @@ unprepare_http() {
     if [[ "$MODE" == "DRY-RUN" ]]; then
         echo
         echo "No firewall rules were changed."
-        echo "Run with 'unprepare-http $CLIENT --apply' to execute."
+        echo "Run with 'unprepare-mode --apply' to execute."
         return
     fi
 
@@ -804,7 +962,12 @@ unprepare_http() {
 
     verify_applied_state
     echo
-    echo "HTTP INPUT protection removed for $CLIENT."
+    echo "HTTP proxy mode protection removed."
+}
+
+unprepare_http() {
+    validate_client
+    unprepare_mode
 }
 
 case "$ACTION" in
@@ -817,6 +980,26 @@ case "$ACTION" in
     status)
         validate_owned_rules
         show_status
+        ;;
+    verify-base)
+        validate_owned_rules
+        verify_applied_state
+        echo "WP3 mitmproxy base firewall state is consistent."
+        ;;
+    verify-mode)
+        verify_active_mode
+        ;;
+    prepare-mode)
+        prepare_mode
+        ;;
+    sync-http)
+        sync_http
+        ;;
+    disable-all-http)
+        disable_all_http
+        ;;
+    unprepare-mode)
+        unprepare_mode
         ;;
     prepare-http)
         prepare_http

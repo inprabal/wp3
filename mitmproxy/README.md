@@ -185,10 +185,56 @@ sudo ./mitmproxy/wp3-mitmproxy-firewall.sh \
 The redirect must be removed before stopping mitmproxy. INPUT protection must
 remain until the listener has stopped.
 
+## Step 4: managed per-client lifecycle
+
+Normal startup now has two explicit modes:
+
+```bash
+bash ./wp3-start.sh
+bash ./wp3-start.sh mitmproxy
+```
+
+The first command is portal-only and refuses to start if managed or orphaned
+proxy state exists. The second starts the normal portal, prepares
+`WP3_MITM_INPUT`, starts mitmproxy on `0.0.0.0:8081`, creates the managed-mode
+marker, and synchronizes clients that were already authorized.
+
+No client IP is required at startup. When a client completes portal login,
+`wp3-authorize.sh` adds its normal forwarding and captive-bypass rules, then
+adds that client's INPUT accept and TCP/80 redirect while managed proxy mode is
+active. If proxy routing fails, newly added authorization rules are rolled
+back. `wp3-revoke.sh` removes proxy routing before removing authorization.
+
+Normal shutdown is:
+
+```bash
+bash ./wp3-stop.sh
+```
+
+When proxy state is present, shutdown:
+
+1. blocks new proxy-mode authorization work with the lifecycle lock;
+2. removes the active-mode marker;
+3. removes every per-client redirect and INPUT accept;
+4. stops the validated mitmdump PID;
+5. removes `WP3_MITM_INPUT`;
+6. continues with normal portal, WP3, hostapd and dnsmasq shutdown.
+
+The managed lifecycle helper is also available for diagnostics:
+
+```bash
+sudo ./mitmproxy/wp3-mitmproxy-mode.sh status
+sudo ./mitmproxy/wp3-mitmproxy-firewall.sh verify-mode
+```
+
+Do not use the standalone controller for normal proxy-mode startup. It remains
+available for isolated diagnostics.
+
 ## Runtime files
 
 The ignored `mitmproxy/.state/` directory contains:
 
+- the managed-mode marker and lifecycle lock;
 - the active PID file;
 - current-run metadata;
 - the isolated mitmproxy configuration and generated CA material;

@@ -87,7 +87,8 @@ Usage: wp3-start.sh [mitmproxy]
 | `wp3-captive-firewall.sh` | Redirect unauthorized HTTP traffic to the portal |
 | `wp3-authorize.sh` | Add client forwarding authorization and captive bypass |
 | `mitmproxy/wp3-mitmproxy-control.sh` | Start, verify, report and stop mitmdump inside `wp3-ns` |
-| Future `mitmproxy` firewall helper | Create, enable, disable and remove `WP3_MITM` routing |
+| `mitmproxy/wp3-mitmproxy-firewall.sh` | Create, enable, disable and verify per-client `WP3_MITM` routing |
+| `mitmproxy/wp3-mitmproxy-mode.sh` | Serialize managed proxy-mode startup, synchronization and shutdown |
 | iptables controls | Enforce authorization, DNS outage, airgap and network isolation |
 | mitmproxy addons | Apply HTTP/HTTPS request behavior after network isolation allows traffic |
 
@@ -224,24 +225,29 @@ Mitmproxy may be absent from the system.
 
 1. Complete normal captive portal startup.
 2. Verify mitmdump and the proxy controller.
-3. Start mitmproxy inside `wp3-ns`.
-4. Verify the recorded PID, process identity and listener.
-5. Install or enable `WP3_MITM` routing.
-6. Verify that `WP3_CAPTIVE` precedes `WP3_MITM`.
-7. Verify that unauthorized HTTP still reaches the portal.
-8. Verify that authorized HTTP appears in the mitmproxy flow capture.
-9. Report portal-plus-mitmproxy mode.
+3. Prepare mode-level INPUT protection with no client accepts.
+4. Start mitmproxy inside `wp3-ns`.
+5. Verify the recorded PID, process identity and listener.
+6. Mark managed proxy mode active.
+7. Synchronize per-client rules for existing authorized clients.
+8. Add later clients when portal authorization reveals their IP address.
+9. Verify that `WP3_CAPTIVE` precedes `WP3_MITM`.
+10. Verify that unauthorized HTTP still reaches the portal.
+11. Verify that authorized HTTP appears in the mitmproxy flow capture.
+12. Report portal-plus-mitmproxy mode.
 
 ## Stop sequence
 
 The order is mandatory:
 
-1. Disable or remove the `WP3_MITM` redirect.
-2. Verify that port `8081` is no longer a NAT target.
-3. Stop mitmproxy using its recorded and validated PID.
-4. Stop the Flask portal.
-5. Stop WP3 and hostapd.
-6. Stop dnsmasq.
+1. Remove the managed-mode marker while holding the lifecycle lock.
+2. Disable every per-client `WP3_MITM` redirect and INPUT accept.
+3. Verify that port `8081` is no longer a NAT target.
+4. Stop mitmproxy using its recorded and validated PID.
+5. Remove mode-level INPUT protection.
+6. Stop the Flask portal.
+7. Stop WP3 and hostapd.
+8. Stop dnsmasq.
 
 Routing must be disabled before stopping mitmproxy so clients are not sent to
 a dead listener.

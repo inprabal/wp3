@@ -7,6 +7,8 @@ set -u
 
 ROOT="/home/kali/wifipumpkin3"
 NS="wp3-ns"
+PROXY_MODE_HELPER="$ROOT/mitmproxy/wp3-mitmproxy-mode.sh"
+PROXY_CONTROL="$ROOT/mitmproxy/wp3-mitmproxy-control.sh"
 
 if [[ $EUID -eq 0 ]]; then
     echo "Run as kali: bash ~/wifipumpkin3/wp3-stop.sh"
@@ -29,6 +31,23 @@ sudo -v || exit 1
 if ! sudo ip netns list | grep -q "^${NS}[[:space:]]"; then
     echo "ERROR: Namespace $NS does not exist."
     exit 1
+fi
+
+if sudo test -f "$ROOT/mitmproxy/.state/mode-active" ||
+   sudo env WP3_MITMPROXY_HOST=0.0.0.0 \
+       "$PROXY_CONTROL" status >/dev/null 2>&1 ||
+   sudo ip netns exec "$NS" iptables -S WP3_MITM_INPUT >/dev/null 2>&1 ||
+   sudo ip netns exec "$NS" iptables -t nat -S WP3_MITM 2>/dev/null |
+       grep -q -- '--to-ports 8081'; then
+    echo
+    echo "Stopping mitmproxy routing before WP3 services..."
+    sudo "$PROXY_MODE_HELPER" stop || {
+        echo "ERROR: Safe mitmproxy shutdown failed; WP3 services were not stopped."
+        exit 1
+    }
+else
+    echo
+    echo "Mitmproxy mode is inactive."
 fi
 
 echo

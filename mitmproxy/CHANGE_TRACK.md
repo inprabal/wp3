@@ -482,3 +482,379 @@ Final Raspberry Pi state:
 - `WP3_MITM_INPUT` and its INPUT hook are absent.
 - Client `172.16.0.124` is revoked and must use the captive portal again.
 - The portal returned the expected namespace-local HTTP `403`.
+
+## Step 4: Managed per-client lifecycle integration
+
+**Status:** Local implementation complete — Raspberry Pi not applied
+
+### Selected routing model
+
+The operator selected automatic per-client routing:
+
+- `wp3-start.sh mitmproxy` starts protected proxy infrastructure without
+  requiring a client IP.
+- Portal authorization learns the client IP and adds only that client's proxy
+  rules.
+- Revocation removes that client's proxy rules before authorization.
+- Shutdown drains every per-client rule before stopping mitmproxy.
+
+### Local implementation
+
+- Added `mitmproxy/wp3-mitmproxy-mode.sh` to serialize managed startup,
+  authorized-client synchronization, status and safe shutdown.
+- Extended `mitmproxy/wp3-mitmproxy-firewall.sh` for an empty prepared mode,
+  multiple authorized clients, synchronization, disable-all and active-mode
+  verification.
+- Updated `wp3-authorize.sh` to add per-client proxy routing only when the
+  managed-mode marker is active and to roll back newly added authorization if
+  proxy routing fails.
+- Updated `wp3-revoke.sh` to remove client proxy routing before removing
+  forwarding authorization and captive bypass.
+- Updated `wp3-start.sh` with optional `mitmproxy` mode and explicit rejection
+  of stale proxy state during portal-only startup.
+- Updated `wp3-stop.sh` to remove redirects, stop mitmproxy and remove INPUT
+  protection before stopping WP3 services.
+- Updated `wp3-verify.sh` to validate active managed mode or detect orphaned
+  listener, INPUT-chain and NAT state.
+- Updated `wp3-install-portal-authorizer.sh` to validate the proxy firewall
+  dependency before installing the privileged helper.
+
+Local validation:
+
+- Shell syntax passed for every changed lifecycle and firewall script.
+- All lifecycle scripts have executable mode.
+- Invalid startup and firewall-helper command forms return usage errors.
+- No obsolete single-client validator symbols remain after the multi-client
+  refactor.
+- Git whitespace validation passed.
+- A bounded state-integrity review covered startup synchronization,
+  authorization rollback, revocation ordering, stale-state detection and
+  shutdown failure behavior.
+
+### Planned Raspberry Pi resources
+
+- Project scripts listed above.
+- `/usr/local/sbin/wp3-authorize`.
+- `/etc/sudoers.d/wp3-authorize` validation; its command rule is unchanged.
+- Runtime marker and lock under `mitmproxy/.state/`.
+- `WP3_MITM` and `WP3_MITM_INPUT` during proxy mode.
+
+### Planned validation
+
+1. Deploy scripts and documentation without changing runtime state.
+2. Run remote shell syntax and installer dry-run checks.
+3. Start and stop portal-only mode; confirm no proxy listener or rules.
+4. Start `wp3-start.sh mitmproxy` with no authorized client.
+5. Confirm the protected listener and empty per-client rule sets.
+6. Complete portal login from one client and confirm automatic routing.
+7. Authorize a second client and confirm independent routing.
+8. Revoke one client and confirm the other remains proxied.
+9. Run `wp3-verify.sh` in proxy mode.
+10. Run `wp3-stop.sh` and confirm Step 2 `RETURN`-only state.
+
+### Planned rollback
+
+1. Run `wp3-stop.sh` so all proxy routing is drained safely.
+2. Restore the Step 3 checkpoint versions of the lifecycle scripts.
+3. Reinstall the restored `wp3-authorize.sh`.
+4. Keep `WP3_MITM` in Step 2 `RETURN`-only state.
+5. Start and verify portal-only mode.
+
+### Execution record
+
+Step 4 deployment substep was approved:
+
+- deploy the validated project scripts and documentation;
+- run remote shell syntax checks;
+- run the authorizer installer in dry-run mode;
+- install and verify the updated privileged authorizer;
+- do not change service, listener, authorization or firewall runtime state.
+
+Step 4 deployment substep completed:
+
+- Deployed all listed Step 4 project scripts and documentation.
+- Confirmed every deployed file checksum matches the local source.
+- Remote shell syntax and executable-mode checks passed.
+- The authorizer installer dry-run passed.
+- Applied the authorizer installation.
+- Preserved the previous installed helper as
+  `/usr/local/sbin/wp3-authorize.bak-20261203-084152`.
+- Confirmed source and installed authorizer SHA256:
+  `c13c408d73eac054f2f13e7a8588fab2f8ad8868c3f516ca3ae9c65bab809243`.
+- Confirmed `/usr/local/sbin/wp3-authorize` is `0755 root:root`.
+- Confirmed `/etc/sudoers.d/wp3-authorize` is `0440 root:root` and passes
+  `visudo`.
+
+Post-deployment runtime verification:
+
+- No managed-mode marker exists.
+- Port `8081` has no listener.
+- `WP3_MITM_INPUT` is absent.
+- `WP3_MITM` contains only `RETURN`.
+- No NAT rule redirects to port `8081`.
+- The captive portal returned the expected namespace-local HTTP `403`.
+
+Step 4 managed-mode runtime substep had not started at this checkpoint.
+
+Step 4 neutral-state managed-mode test was approved and started:
+
+- Revoked client `172.16.0.124`.
+- Confirmed its `WP3_AUTH` authorization and `WP3_CAPTIVE` bypass are absent.
+- Started managed mode with no authorized clients.
+- Confirmed managed PID `3602141` listening on `0.0.0.0:8081`.
+- Confirmed the managed-mode marker exists.
+- Confirmed `WP3_MITM_INPUT` is INPUT line 1.
+- Confirmed the guard contains direct port `8081` rejection and final `RETURN`
+  with no per-client accept.
+- Confirmed `WP3_MITM` contains only `RETURN` with no port `8081` redirect.
+- Managed-mode consistency verification passed.
+
+The managed-mode test paused for client `172.16.0.124` to complete portal
+authorization.
+
+First managed-mode authorization attempt:
+
+- Portal authorization returned HTTP `500`.
+- The installed authorizer exited nonzero and rolled back both newly added
+  authorization rules.
+- Confirmed no client redirect or INPUT accept remained.
+- Managed mode itself remained active and internally consistent.
+
+Root cause:
+
+- Mitmdump PID `3602141` inherited file descriptor 9 for the managed-mode
+  lifecycle lock.
+- `lslocks` confirmed that mitmdump retained the exclusive `mode.lock`.
+- The authorizer therefore timed out waiting for the lock and performed its
+  designed authorization rollback.
+
+Local correction:
+
+- Updated `wp3-mitmproxy-mode.sh` to close file descriptor 9 in the controller
+  child while retaining the lock in the lifecycle parent.
+- This prevents the long-lived mitmdump process from inheriting the lock.
+- Corrected helper deployment and a clean managed-mode retry are pending
+  approval.
+
+Approved recovery and retry:
+
+1. Confirmed no per-client redirect or INPUT accept existed.
+2. Removed the managed-mode marker.
+3. Stopped exact mitmdump PID `3602141` with the standalone controller.
+4. Removed the empty mode guard and confirmed Step 2 `RETURN`-only state.
+5. Deployed and checksum-verified the corrected lifecycle helper.
+6. Remote syntax and executable-mode validation passed.
+7. Restarted managed mode with PID `3604174`.
+
+Lock-fix verification:
+
+- Mitmdump PID `3604174` has no file descriptor referencing `mode.lock`.
+- A nonblocking `flock` acquired the lifecycle lock immediately.
+- Managed-mode consistency verification passed.
+- `WP3_MITM` contains only `RETURN`.
+- `WP3_MITM_INPUT` contains direct-port rejection and final `RETURN` with no
+  per-client accept.
+
+The managed-mode test paused for a second portal authorization attempt.
+
+Second portal authorization attempt:
+
+- Portal authorization again returned HTTP `500`.
+- The helper again rolled back completely; managed mode remained consistent.
+- A separately approved host-context diagnostic invocation of the installed
+  helper succeeded and created the correct authorization, INPUT accept and NAT
+  redirect.
+
+Second root cause:
+
+- The Flask portal runs inside `wp3-ns`.
+- In that context, `ip netns list` prints exactly `wp3-ns` with no trailing
+  namespace metadata.
+- The firewall helper required whitespace after the namespace name and
+  therefore falsely reported that `wp3-ns` did not exist.
+- A read-only `verify-mode` invocation from the portal execution context
+  reproduced the exact failure.
+
+Local correction:
+
+- Updated firewall and controller namespace checks to accept either whitespace
+  or end-of-line after the exact namespace name.
+- Corrected helper deployment and an automatic portal authorization retry are
+  pending approval.
+
+Approved namespace-context fix deployment:
+
+- Deployed and checksum-verified the corrected firewall helper, controller and
+  change tracker.
+- Remote syntax validation passed.
+- `verify-mode` succeeded when invoked from inside `wp3-ns` as the portal user,
+  proving the original portal execution context is now supported.
+- Revoked the separately approved diagnostic authorization for
+  `172.16.0.124`.
+- Confirmed its authorization, captive bypass, INPUT accept and NAT redirect
+  are absent.
+- Managed mode remains active and consistent with zero per-client rules.
+
+The managed-mode test paused for a clean third portal authorization attempt.
+
+Third portal authorization attempt:
+
+- Portal authorization succeeded for `172.16.0.124`.
+- Confirmed its `WP3_AUTH` forwarding authorization.
+- Confirmed its `WP3_CAPTIVE` bypass.
+- Confirmed its client-specific `WP3_MITM_INPUT` original-port-80 accept.
+- Confirmed its client-specific `WP3_MITM` TCP/80 redirect to port `8081`.
+- Managed-mode consistency verification passed.
+- Mitmproxy captured the client's Example HTTP traffic.
+- Example loaded successfully through the automatic proxy path.
+- NeverSSL again showed its previously observed intermittent upstream behavior;
+  this is not an authorization or lifecycle failure.
+
+Automatic per-client authorization passed. Managed-mode shutdown and rollback
+verification were pending at this checkpoint.
+
+Safe managed-mode stop test:
+
+- Removed every per-client redirect and INPUT accept.
+- Stopped exact managed mitmdump PID `3604174`.
+- Removed `WP3_MITM_INPUT` and its INPUT hook.
+- Confirmed the managed-mode marker is absent.
+- Confirmed port `8081` has no listener or NAT redirect.
+- Confirmed `WP3_MITM` contains only `RETURN`.
+- Preserved client `172.16.0.124` in `WP3_AUTH` and `WP3_CAPTIVE`.
+- Confirmed WP3, dnsmasq and the captive portal remain running.
+- The portal returned the expected namespace-local HTTP `403`.
+
+The Step 4 safe proxy-stop substep passed.
+
+Full lifecycle stop checkpoint:
+
+- Automated non-TTY attempts aborted during the BEFORE STOP snapshot because
+  the script's plain sudo calls require a terminal; no mutation occurred in
+  those attempts.
+- The operator ran `wp3-stop.sh` successfully in an interactive Pi terminal.
+- Confirmed WP3 tmux, dnsmasq and the Flask portal are stopped.
+- Confirmed no managed-mode marker, port `8081` listener or
+  `WP3_MITM_INPUT` remains.
+- Confirmed `wp3-ns` and `wlan2` are preserved.
+- Confirmed `WP3_MITM` remains `RETURN`-only.
+- Confirmed client authorization state was preserved by stop.
+
+The full lifecycle test is paused for interactive portal-only startup.
+
+Portal-only startup checkpoint:
+
+- The operator completed interactive `wp3-start.sh` startup.
+- `wp3-verify.sh` reported `PASS: 16`, `WARN: 1`, `FAIL: 0`.
+- The warning was the expected absence of an authorized-client ACCEPT rule
+  after startup rebuilt `WP3_AUTH`.
+- The mitmproxy verification section passed with no orphaned runtime state.
+
+Lifecycle gap found by independent verification:
+
+- `WP3_MITM` was absent after portal-only startup.
+- WiFi-Pumpkin startup rebuilds firewall state, and portal-only startup did not
+  reapply the Step 2 empty base chain.
+
+Local correction:
+
+- Updated `wp3-start.sh` to apply the empty `WP3_MITM` base chain after captive
+  and authorization firewall initialization in both operating modes.
+- Added firewall-helper `verify-base`.
+- Updated `wp3-verify.sh` to require a consistent empty base chain whenever
+  managed proxy mode is inactive.
+- Deployment, live base-chain repair and portal-only re-verification are
+  pending approval.
+
+Approved portal-only base-chain repair:
+
+- Deployed and checksum-verified the corrected startup script, verifier,
+  firewall helper and tracker.
+- Remote shell syntax validation passed.
+- Applied the empty `WP3_MITM` base chain without starting mitmproxy.
+- Confirmed `WP3_CAPTIVE` is PREROUTING line 1.
+- Confirmed `WP3_MITM` is PREROUTING line 2.
+- Confirmed `WP3_MITM` contains only `RETURN`.
+- Confirmed no NAT rule targets port `8081`.
+- Firewall-helper `verify-base` passed.
+
+Portal-only `wp3-verify.sh` re-verification:
+
+- Report:
+  `/home/kali/wifipumpkin3/reports/wp3-verify-20261203-111251.txt`.
+- `PASS: 16`, `WARN: 1`, `FAIL: 0`.
+- The single warning is the expected absence of an authorized-client ACCEPT
+  rule after startup reset `WP3_AUTH`.
+- The mitmproxy section confirmed inactive mode with a consistent empty base
+  chain.
+
+The portal-only full lifecycle substep passed.
+
+Full proxy-mode startup checkpoint:
+
+- The operator ran `wp3-stop.sh` and then completed interactive
+  `wp3-start.sh mitmproxy`.
+- Confirmed WP3, dnsmasq and the Flask portal are running.
+- Confirmed managed mitmproxy PID `3645912` is listening on `0.0.0.0:8081`.
+- Confirmed the managed-mode marker exists.
+- Confirmed `WP3_MITM` is `RETURN`-only before client authorization.
+- Confirmed `WP3_MITM_INPUT` contains direct-port rejection and final `RETURN`
+  with no per-client accept.
+- Managed-mode consistency verification passed.
+
+Pre-authorization verifier:
+
+- Report:
+  `/home/kali/wifipumpkin3/reports/wp3-verify-20261203-111604.txt`.
+- `PASS: 16`, `WARN: 1`, `FAIL: 0`.
+- The single warning is the expected absence of an authorized client.
+- The active managed-mode verification section passed.
+
+The full proxy-mode lifecycle test is paused for one client authorization and
+HTTP flow test.
+
+Full proxy-mode client test:
+
+- Portal authorization succeeded for `172.16.0.124`.
+- Confirmed its forwarding authorization and captive bypass.
+- Confirmed its per-client INPUT accept and TCP/80 redirect.
+- Managed-mode consistency verification passed.
+- Example loaded successfully and its HTTP requests appeared in the active
+  mitmproxy log.
+
+Authorized active-mode verifier:
+
+- Report:
+  `/home/kali/wifipumpkin3/reports/wp3-verify-20261203-111935.txt`.
+- `PASS: 17`, `WARN: 0`, `FAIL: 0`.
+- Overall result: `PASS`.
+- The managed mitmproxy mode section passed.
+
+Final integrated `wp3-stop.sh` shutdown and stopped-state verification are
+pending.
+
+Final integrated shutdown:
+
+- The operator ran `wp3-stop.sh` with managed proxy mode and an authorized
+  proxied client active.
+- Confirmed WP3 tmux, dnsmasq and the Flask portal are stopped.
+- Confirmed the managed-mode marker is absent.
+- Confirmed port `8081` has no listener or NAT redirect.
+- Confirmed `WP3_MITM_INPUT` and its INPUT hook are absent.
+- Confirmed `WP3_MITM` contains only `RETURN`.
+- Confirmed client `172.16.0.124` authorization and captive bypass were
+  preserved.
+- Confirmed `wp3-ns` and `wlan2` remain intact.
+
+**Step 4 result:** Managed per-client lifecycle integration passed:
+
+- portal-only startup and verification;
+- proxy-mode startup with no client IP;
+- automatic routing on portal authorization;
+- successful proxied HTTP flow;
+- clean active-mode verification;
+- redirect-first managed shutdown;
+- complete WP3 service shutdown with isolation preserved.
+
+**Step 4 status:** Complete — Raspberry Pi is stopped at the preserved
+isolation and Step 2 `WP3_MITM -> RETURN` state.

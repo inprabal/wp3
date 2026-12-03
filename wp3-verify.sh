@@ -9,6 +9,12 @@ NS="wp3-ns"
 AP="wlan2"
 PORTAL_IP="172.16.0.1"
 PORTAL_PORT="8080"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$SCRIPT_DIR"
+PROXY_MODE_HELPER="$ROOT/mitmproxy/wp3-mitmproxy-mode.sh"
+PROXY_CONTROL="$ROOT/mitmproxy/wp3-mitmproxy-control.sh"
+PROXY_FIREWALL="$ROOT/mitmproxy/wp3-mitmproxy-firewall.sh"
+PROXY_MARKER="$ROOT/mitmproxy/.state/mode-active"
 REPORT_DIR="$HOME/wifipumpkin3/reports"
 TIMESTAMP=$(date '+%Y%m%d-%H%M%S')
 
@@ -159,7 +165,40 @@ else
     fail "HTTP redirection rule missing"
 fi
 
-section "9. NAMESPACE INTERNET CONNECTIVITY"
+section "9. MITMPROXY MODE"
+
+if sudo test -f "$PROXY_MARKER"; then
+    if sudo "$PROXY_MODE_HELPER" status; then
+        pass "Managed mitmproxy mode is active and consistent"
+    else
+        fail "Managed mitmproxy mode is inconsistent"
+    fi
+else
+    orphaned_proxy=0
+    if sudo env WP3_MITMPROXY_HOST=0.0.0.0 \
+        "$PROXY_CONTROL" status >/dev/null 2>&1; then
+        fail "Mitmproxy is running without the managed-mode marker"
+        orphaned_proxy=1
+    fi
+    if sudo ip netns exec "$NS" iptables -S WP3_MITM_INPUT >/dev/null 2>&1; then
+        fail "WP3_MITM_INPUT exists while proxy mode is inactive"
+        orphaned_proxy=1
+    fi
+    if sudo ip netns exec "$NS" iptables -t nat -S WP3_MITM 2>/dev/null |
+        grep -q -- '--to-ports 8081'; then
+        fail "Port 8081 redirect exists while proxy mode is inactive"
+        orphaned_proxy=1
+    fi
+    if (( orphaned_proxy == 0 )); then
+        if sudo "$PROXY_FIREWALL" verify-base; then
+            pass "Mitmproxy mode is inactive with a consistent base chain"
+        else
+            fail "Mitmproxy base firewall state is inconsistent"
+        fi
+    fi
+fi
+
+section "10. NAMESPACE INTERNET CONNECTIVITY"
 
 if sudo ip netns exec "$NS" ping -c 3 -W 2 1.1.1.1; then
     pass "Namespace internet connectivity"
@@ -167,7 +206,7 @@ else
     fail "Namespace cannot reach 1.1.1.1"
 fi
 
-section "10. SYSTEM RESOURCES"
+section "11. SYSTEM RESOURCES"
 
 echo "CPU and load:"
 top -b -n 1 | head -5
@@ -180,7 +219,7 @@ echo
 echo "Disk:"
 df -h /
 
-section "11. LOG ERRORS"
+section "12. LOG ERRORS"
 
 for LOG in /var/log/wp3/wifipumpkin3.log /var/log/wp3/portal.log; do
     echo

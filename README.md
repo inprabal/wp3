@@ -153,6 +153,7 @@ This is intended to be the central configuration for the isolation toolkit.
 | `wp3-captive-firewall.sh` | Captive HTTP redirection rules |
 | `wp3-portal-firewall.sh` | Explicit portal access rules |
 | `mitmproxy/wp3-mitmproxy-control.sh` | Starts and stops mitmproxy inside `wp3-ns` |
+| `mitmproxy/wp3-mitmproxy-mode.sh` | Manages protected per-client proxy-mode lifecycle |
 | `mitmproxy/README.md` | Incremental mitmproxy integration and verification |
 
 The initial mitmproxy integration binds a transparent proxy to
@@ -269,6 +270,10 @@ The current startup procedure requires:
 3. Type `start`.
 4. Wait until the AP starts.
 5. Detach using Ctrl+B followed by D.( or sudo tmux detach-client -s wp3)
+
+Use `bash ~/wifipumpkin3/wp3-start.sh mitmproxy` for managed per-client HTTP
+proxy mode. No client IP is supplied at startup; each successful portal
+authorization adds that client's proxy rules automatically.
 6. Allow the startup script to resume.
 
 ---

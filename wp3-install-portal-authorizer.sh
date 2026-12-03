@@ -6,6 +6,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SOURCE="$SCRIPT_DIR/wp3-authorize.sh"
 TARGET="/usr/local/sbin/wp3-authorize"
 SUDOERS_TARGET="/etc/sudoers.d/wp3-authorize"
+PROXY_FIREWALL="$SCRIPT_DIR/mitmproxy/wp3-mitmproxy-firewall.sh"
 PORTAL_USER="${WP3_PORTAL_USER:-kali}"
 MODE="DRY-RUN"
 
@@ -26,6 +27,11 @@ if [[ ! -f "$SOURCE" ]]; then
     exit 1
 fi
 
+if [[ ! -x "$PROXY_FIREWALL" ]]; then
+    echo "ERROR: Proxy firewall helper is missing or not executable: $PROXY_FIREWALL"
+    exit 1
+fi
+
 if ! id "$PORTAL_USER" >/dev/null 2>&1; then
     echo "ERROR: Portal user does not exist: $PORTAL_USER"
     exit 1
@@ -37,6 +43,7 @@ if ! command -v visudo >/dev/null 2>&1; then
 fi
 
 bash -n "$SOURCE"
+bash -n "$PROXY_FIREWALL"
 
 echo "WP3 portal authorizer installation"
 echo "Mode: $MODE"
