@@ -152,6 +152,13 @@ This is intended to be the central configuration for the isolation toolkit.
 | `wp3-revoke.sh` | Removes client authorization |
 | `wp3-captive-firewall.sh` | Captive HTTP redirection rules |
 | `wp3-portal-firewall.sh` | Explicit portal access rules |
+| `mitmproxy/wp3-mitmproxy-control.sh` | Starts and stops mitmproxy inside `wp3-ns` |
+| `mitmproxy/README.md` | Incremental mitmproxy integration and verification |
+
+The initial mitmproxy integration binds a transparent proxy to
+`127.0.0.1:8081` inside `wp3-ns` without installing a traffic redirect. This
+keeps captive-portal behavior unchanged while the proxy lifecycle is
+validated. See `mitmproxy/README.md` before adding any NAT integration.
 
 ### 4.4 Captive portal
 

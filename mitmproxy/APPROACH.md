@@ -1,0 +1,389 @@
+# Captive portal and mitmproxy integration approach
+
+## Purpose
+
+This document defines the intended WP3 captive portal and mitmproxy design,
+operator interface, traffic flow, implementation phases, safety properties and
+restart point.
+
+The captive portal remains a standalone feature. Mitmproxy is an optional mode
+that can be enabled without replacing the portal or making normal portal
+operation depend on the proxy.
+
+## Goals
+
+- Preserve the existing captive portal behavior.
+- Keep portal-only startup as the default.
+- Allow one startup argument to enable mitmproxy mode.
+- Proxy only authorized client traffic.
+- Keep unauthorized clients on the captive portal.
+- Preserve DNS outage, airgap and network firewall enforcement.
+- Make proxy enable and disable operations deterministic and reversible.
+- Keep all mitmproxy-specific scripts, rules, documentation and runtime state
+  under `mitmproxy/`.
+
+## Non-goals for the initial integration
+
+- HTTPS interception.
+- Certificate installation on clients.
+- Certificate-pinning bypass.
+- QUIC interception.
+- Automatic request modification.
+- Mitmproxy domain-block or timeout addons.
+- Replacement of iptables isolation with proxy rules.
+
+These features are deferred until transparent HTTP routing is proven.
+
+## Operator interface
+
+### Captive portal only
+
+```bash
+bash ./wp3-start.sh
+```
+
+This starts WP3, hostapd, DHCP/DNS, the captive and authorization firewalls,
+and the Flask portal. It does not start mitmproxy or install a proxy redirect.
+
+### Captive portal with mitmproxy
+
+```bash
+bash ./wp3-start.sh mitmproxy
+```
+
+This completes normal portal startup, starts and verifies mitmproxy, and then
+enables authorized-client proxy routing.
+
+### Stop
+
+```bash
+bash ./wp3-stop.sh
+```
+
+The stop script accepts no mode argument. It disables proxy routing and stops
+mitmproxy when present, then stops the portal, WP3, hostapd and dnsmasq.
+
+### Argument validation
+
+`wp3-start.sh` accepts only:
+
+```text
+wp3-start.sh
+wp3-start.sh mitmproxy
+```
+
+Any other argument must fail with:
+
+```text
+Usage: wp3-start.sh [mitmproxy]
+```
+
+## Component ownership
+
+| Component | Responsibility |
+|---|---|
+| `wp3-start.sh` | Select portal-only or portal-plus-mitmproxy mode |
+| `wp3-stop.sh` | Safely disable and stop all active runtime components |
+| `wp3-captive-firewall.sh` | Redirect unauthorized HTTP traffic to the portal |
+| `wp3-authorize.sh` | Add client forwarding authorization and captive bypass |
+| `mitmproxy/wp3-mitmproxy-control.sh` | Start, verify, report and stop mitmdump inside `wp3-ns` |
+| Future `mitmproxy` firewall helper | Create, enable, disable and remove `WP3_MITM` routing |
+| iptables controls | Enforce authorization, DNS outage, airgap and network isolation |
+| mitmproxy addons | Apply HTTP/HTTPS request behavior after network isolation allows traffic |
+
+The standalone proxy controller remains available for diagnostics, but normal
+operators should use `wp3-start.sh` and `wp3-stop.sh`.
+
+## Operating modes
+
+| Portal | Mitmproxy process | Proxy routing | Result |
+|---|---|---|---|
+| Running | Stopped | Disabled | Normal captive portal and direct authorized Internet |
+| Running | Running | Disabled | Normal portal with an idle proxy; current Step 1 state |
+| Running | Running | Enabled | Authorized traffic passes through mitmproxy |
+| Stopped | Running | Any | Not a supported normal operating mode |
+| Stopped | Stopped | Disabled | WP3 application services are stopped |
+
+## Portal-only traffic flow
+
+### Unauthorized HTTP
+
+```text
+client TCP/80
+    -> nat PREROUTING
+    -> WP3_CAPTIVE
+    -> REDIRECT 8080
+    -> Flask portal
+```
+
+### Authorized traffic
+
+```text
+client
+    -> WP3_CAPTIVE RETURN for TCP/80
+    -> WP3_AUTH ACCEPT
+    -> Internet directly
+```
+
+Mitmproxy is not required in this mode.
+
+## Portal-plus-mitmproxy traffic flow
+
+The initial integration covers HTTP only.
+
+### Unauthorized HTTP
+
+```text
+client TCP/80
+    -> WP3_CAPTIVE
+    -> REDIRECT 8080
+    -> Flask portal
+```
+
+### Authorized HTTP
+
+```text
+client TCP/80
+    -> WP3_CAPTIVE
+    -> authorized-client RETURN
+    -> WP3_MITM
+    -> REDIRECT 8081
+    -> mitmproxy
+    -> Internet
+```
+
+Placing `WP3_MITM` after `WP3_CAPTIVE` ensures that unauthorized HTTP reaches
+the portal first. An unauthorized connection is consumed by the portal
+redirect and does not continue to the proxy chain.
+
+## NAT chain design
+
+Expected `PREROUTING` order:
+
+```text
+1. wlan2 TCP/80 -> WP3_CAPTIVE
+2. wlan2 TCP/80 -> WP3_MITM
+```
+
+### Proxy routing disabled
+
+```text
+WP3_MITM
+    -> RETURN
+```
+
+### HTTP proxy routing enabled
+
+```text
+WP3_MITM
+    -> REDIRECT 8081
+```
+
+The chain must not contain a redirect unless mitmproxy has passed PID and
+listener readiness checks.
+
+HTTPS will require a separate authorization-aware design because unauthorized
+TCP/443 does not pass through the HTTP captive chain. It must not be added by
+copying the HTTP rule.
+
+## Listener design
+
+### Step 1
+
+Mitmproxy listens on:
+
+```text
+127.0.0.1:8081 inside wp3-ns
+```
+
+This proves coexistence while preventing AP clients from connecting directly.
+
+### Redirect-enabled phase
+
+Before enabling NAT routing, the listener must bind an address that receives
+redirected connections. The final bind address and corresponding INPUT
+restriction must be validated together. Direct client connections to port
+`8081` must not bypass the intended routing path.
+
+Port `8080` remains reserved for the Flask portal.
+
+## Startup sequence
+
+### Portal-only mode
+
+1. Validate the namespace and `wlan2`.
+2. Start WiFi-Pumpkin3 and hostapd.
+3. Start DHCP/DNS.
+4. Install captive and authorization firewall rules.
+5. Start the Flask portal.
+6. Verify the portal and report portal-only mode.
+
+Mitmproxy may be absent from the system.
+
+### Mitmproxy mode
+
+1. Complete normal captive portal startup.
+2. Verify mitmdump and the proxy controller.
+3. Start mitmproxy inside `wp3-ns`.
+4. Verify the recorded PID, process identity and listener.
+5. Install or enable `WP3_MITM` routing.
+6. Verify that `WP3_CAPTIVE` precedes `WP3_MITM`.
+7. Verify that unauthorized HTTP still reaches the portal.
+8. Verify that authorized HTTP appears in the mitmproxy flow capture.
+9. Report portal-plus-mitmproxy mode.
+
+## Stop sequence
+
+The order is mandatory:
+
+1. Disable or remove the `WP3_MITM` redirect.
+2. Verify that port `8081` is no longer a NAT target.
+3. Stop mitmproxy using its recorded and validated PID.
+4. Stop the Flask portal.
+5. Stop WP3 and hostapd.
+6. Stop dnsmasq.
+
+Routing must be disabled before stopping mitmproxy so clients are not sent to
+a dead listener.
+
+## Failure behavior
+
+If `wp3-start.sh mitmproxy` cannot start or verify mitmproxy:
+
+1. No proxy redirect may remain.
+2. Any partially started proxy process must be stopped.
+3. The command must return a nonzero result.
+4. The captive portal may remain operational in portal-only mode.
+5. The operator must receive an explicit error stating that proxy mode failed
+   and the portal remains in portal-only mode.
+
+There must be no silent fallback reported as a successful mitmproxy startup.
+
+If mitmproxy exits after routing has been enabled, redirected traffic currently
+fails closed. Automatic runtime failover is deferred until its security impact
+is explicitly designed and tested.
+
+## Network-control interaction
+
+### DNS outage
+
+DNS outage remains an iptables function. Its existing `INPUT` and `FORWARD`
+hooks are independent of HTTP proxy request processing.
+
+### Airgap
+
+The current airgap policy is `FORWARD`-based. Transparent proxy connections
+terminate locally and create new outbound connections, so airgap enforcement
+must be extended before proxy mode can be declared compatible.
+
+### IP-based domain blocking
+
+The current domain block is also `FORWARD`-based and needs the same transparent
+proxy review. HTTP hostname rules may later be implemented as mitmproxy addons,
+but they do not replace network isolation.
+
+### IPv6 and QUIC
+
+IPv6 and UDP/443 must be tested explicitly. They must not become bypass paths
+around HTTP/HTTPS policy.
+
+## Implementation phases
+
+### Step 0: Baseline reconciliation — complete
+
+- Repository and Pi working files reconciled.
+- Core patch checked against active files and backups.
+- Portal authorizer made reproducibly installable.
+- DNS outage disabled.
+- Existing authorizations cleared.
+- Portal login and revocation lifecycle verified.
+- Neutral baseline captured.
+
+### Step 1: Isolated proxy startup — complete
+
+- Added `mitmproxy/wp3-mitmproxy-control.sh`.
+- Started mitmproxy inside `wp3-ns`.
+- Bound `127.0.0.1:8081`.
+- Kept all proxy runtime files under ignored `mitmproxy/.state/`.
+- Verified no NAT redirect targets `8081`.
+- Verified the portal remains responsive.
+- Verified a clean stop/restart cycle.
+
+### Step 2: Empty proxy chain — next
+
+- Add a WP3-specific mitmproxy firewall helper under `mitmproxy/`.
+- Create `WP3_MITM`.
+- Add its TCP/80 `PREROUTING` hook after `WP3_CAPTIVE`.
+- Keep the chain as `RETURN` only.
+- Verify captive behavior is unchanged.
+- Verify rollback removes only WP3 mitmproxy-owned rules.
+
+### Step 3: One-client HTTP routing
+
+- Change the proxy listener to the validated redirect-capable bind address.
+- Manually enable HTTP redirect routing.
+- Test one authorized client.
+- Confirm unauthorized HTTP remains captive.
+- Confirm authorized HTTP appears in mitmproxy.
+- Confirm disabling proxy routing restores direct Internet access.
+
+### Step 4: Lifecycle integration
+
+- Add `[mitmproxy]` argument handling to `wp3-start.sh`.
+- Start and verify the proxy before enabling routing.
+- Update `wp3-stop.sh` to disable routing before stopping the proxy.
+- Add proxy mode checks to `wp3-verify.sh`.
+- Validate portal-only and proxy-enabled start/stop cycles.
+
+### Step 5: DNS outage regression
+
+- Re-run total and provider-specific DNS outage tests.
+- Confirm timeouts and recovery with proxy mode enabled.
+
+### Step 6: Airgap and domain policy adaptation
+
+- Extend enforcement to cover transparent proxy traffic.
+- Prove mitmproxy cannot become an isolation escape path.
+
+### Step 7: HTTP addons
+
+- Add domain timeout, blocking, throttling or diagnostic addons under
+  `mitmproxy/`.
+
+### Step 8: HTTPS
+
+- Add CA installation guidance.
+- Add authorization-aware TCP/443 routing.
+- Define QUIC behavior.
+- Test certificate pinning and failure behavior.
+
+## Verification gates
+
+Every phase must demonstrate:
+
+- portal-only mode still works;
+- unauthorized clients remain captive;
+- no unintended firewall rules remain after rollback;
+- proxy enablement occurs only after listener readiness;
+- proxy disablement occurs before process shutdown;
+- existing network isolation is not bypassed;
+- changes are documented and committed before the next phase.
+
+## Pause state
+
+At the end of Step 1:
+
+- the captive portal remains running;
+- no client is authorized;
+- DNS outage is disabled;
+- no NAT rule redirects traffic to port `8081`;
+- the proxy controller and documentation are deployed;
+- mitmproxy may be stopped safely because no traffic depends on it.
+
+## Next-session restart point
+
+1. Confirm the repository worktree and commit Step 1 if needed.
+2. Confirm the portal-only baseline on the Pi.
+3. Start mitmproxy with the standalone controller.
+4. Re-run the Step 1 listener and no-redirect checks.
+5. Implement Step 2 only after those checks pass.
