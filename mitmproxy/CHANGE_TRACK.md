@@ -1362,3 +1362,360 @@ Final stopped-state verification:
 **Step 5 status:** Complete. Step 6 airgap and domain-policy adaptation must
 account for transparent proxy traffic becoming local INPUT plus
 proxy-originated OUTPUT traffic.
+
+## Step 6: Airgap and domain-policy adaptation
+
+**Status:** Local implementation complete; not deployed.
+
+### Approved design
+
+The operator approved firewall-based enforcement using conntrack original
+destination before redirected HTTP is accepted. Proxy-originated OUTPUT
+filtering is not the isolation boundary because the shared mitmproxy process
+does not retain a firewall-visible per-client source identity.
+
+Enforcement layers:
+
+1. Existing `WP3_AIRGAP` or `WP3_DOMAIN_BLOCK` continues to filter
+   non-proxied traffic in `FORWARD`.
+2. Managed mode creates `WP3_MITM_POLICY`.
+3. `WP3_MITM_INPUT` dispatches redirected original TCP/80 to that policy chain
+   before any per-client ACCEPT.
+4. The active companion chain matches client source plus conntrack original
+   destination and rejects prohibited HTTP before mitmproxy receives it.
+
+### Local implementation
+
+- Added managed `WP3_MITM_POLICY` lifecycle and strict structure validation.
+- Added startup synchronization with one existing policy companion.
+- Added `WP3_AIRGAP_PROXY` original-destination allowlist enforcement.
+- Added `WP3_DOMAIN_BLOCK_PROXY` original-destination denylist enforcement.
+- Kept airgap and domain-block modes mutually exclusive.
+- Updated disable helpers to remove dispatcher hooks before deleting companion
+  chains.
+- Updated inactive-mode verification to detect an orphaned
+  `WP3_MITM_POLICY`.
+- Updated architecture and operator documentation.
+
+Local validation:
+
+- Bash syntax passed for the proxy firewall helper, four policy helpers and
+  verifier.
+- Every changed executable retained executable mode.
+- Invalid proxy-firewall actions still return usage status 2.
+- Git whitespace validation passed.
+- `.DS_Store` has an unrelated worktree modification and is excluded from
+  Step 6.
+
+### Planned Raspberry Pi deployment
+
+1. Back up and deploy the proxy firewall helper, four policy helpers, verifier
+   and documentation.
+2. Verify checksums, executable modes and remote Bash syntax.
+3. Confirm stopped Step 2 base state remains unchanged.
+4. Confirm the Pi iptables conntrack matcher supports `--ctorigdst`.
+5. Start managed mode without an active policy and verify an empty
+   `WP3_MITM_POLICY -> RETURN` dispatcher.
+6. Authorize `172.16.0.124` and establish allowed/blocked HTTP baselines.
+
+### Planned airgap test
+
+1. Enable an allowlist containing one controlled HTTP destination.
+2. Confirm both FORWARD and proxy companion chains and dispatcher hook.
+3. Confirm the allowed destination reaches mitmproxy and loads.
+4. Confirm a non-allowed destination is rejected before mitmproxy and does not
+   appear in its log.
+5. Confirm HTTPS/non-proxied traffic remains governed by `WP3_AIRGAP`.
+6. Disable airgap and prove full HTTP recovery and clean chain removal.
+
+### Planned domain-block test
+
+1. Block one controlled HTTP destination by resolved IPv4 address.
+2. Confirm both FORWARD and proxy companion chains and dispatcher hook.
+3. Confirm the blocked destination is rejected before mitmproxy and does not
+   appear in its log.
+4. Confirm an unblocked destination still reaches mitmproxy and loads.
+5. Disable domain blocking and prove full recovery and clean chain removal.
+
+### Planned rollback
+
+1. Disable any active airgap or domain-block policy.
+2. Stop managed proxy mode with `wp3-stop.sh`.
+3. Restore timestamped backups of all deployed Step 6 files.
+4. Confirm `WP3_MITM_POLICY`, both companion chains, all proxy redirects and
+   the listener are absent.
+5. Confirm `WP3_MITM` contains only `RETURN`, with `wp3-ns` and `wlan2`
+   preserved.
+
+No Step 6 Raspberry Pi mutation has occurred.
+
+### Deployment reconciliation
+
+The first approved deployment command stopped before copying any file because
+`wp3-enable-airgap.sh` does not exist in the Pi project root and therefore
+could not be backed up. No project file or runtime state changed.
+
+Read-only remote discovery confirmed:
+
+- present:
+  - `wp3-block-domains.sh`
+  - `wp3-unblock-domains.sh`
+  - `wp3-verify.sh`
+  - `mitmproxy/wp3-mitmproxy-firewall.sh`
+- absent:
+  - `wp3-enable-airgap.sh`
+  - `wp3-disable-airgap.sh`
+
+The corrected deployment must add the two airgap helpers as new `0755` project
+files and create timestamped backups only for files that already exist.
+
+### Deployment completed
+
+- Added new Pi project files:
+  - `wp3-enable-airgap.sh`
+  - `wp3-disable-airgap.sh`
+- Backed up existing Step 6 targets with suffix
+  `20261203-174025`.
+- Deployed the proxy firewall helper, four policy helpers, verifier and three
+  documentation files.
+- Confirmed all six executable files are mode `0755`.
+- Remote Bash syntax validation passed.
+- Local and Pi SHA256 matched for all nine deployed files.
+- No service or firewall runtime command was executed.
+
+Interactive read-only conntrack capability and stopped-state checks remain
+pending.
+
+Read-only Pi validation:
+
+- Conntrack supports `--ctorigdst address[/mask]`.
+- Conntrack supports `--ctorigdstport port`.
+- `wp3-mitmproxy-firewall.sh verify-base` passed.
+- The following chains were all absent:
+  - `WP3_MITM_POLICY`
+  - `WP3_AIRGAP`
+  - `WP3_AIRGAP_PROXY`
+  - `WP3_DOMAIN_BLOCK`
+  - `WP3_DOMAIN_BLOCK_PROXY`
+
+The Pi remains stopped at a consistent Step 2 base state. Managed-mode startup
+with an empty policy dispatcher is pending approval.
+
+### Empty-dispatcher managed startup
+
+The operator approved and completed interactive managed-mode startup.
+
+- `WP3_MITM_INPUT` contains, in order:
+  1. redirected original TCP/80 dispatch to `WP3_MITM_POLICY`;
+  2. direct port `8081` rejection;
+  3. final `RETURN`.
+- `WP3_MITM_POLICY` contains only `RETURN`.
+- No airgap or domain-block companion is dispatched.
+- Pre-authorization verifier report:
+  `/home/******/wifipumpkin3/reports/wp3-verify-20261203-175353.txt`.
+- `PASS: 16`, `WARN: 1`, `FAIL: 0`.
+- The warning is the expected absence of an authorized client.
+
+Empty-dispatcher startup passed. Client authorization and HTTP baseline remain
+pending.
+
+### Authorized unrestricted baseline
+
+- Client `172.16.0.124` completed portal authorization.
+- `WP3_MITM_INPUT` order is:
+  1. policy dispatcher;
+  2. client original-TCP/80 ACCEPT;
+  3. direct-port rejection;
+  4. final `RETURN`.
+- Safari successfully opened
+  `http://www.example.net/?wp3=step6baseline`.
+- Mitmproxy captured the matching request from `172.16.0.124` to
+  `104.20.21.8`.
+- Verifier report:
+  `/home/******/wifipumpkin3/reports/wp3-verify-20261203-175853.txt`.
+- `PASS: 17`, `WARN: 0`, `FAIL: 0`.
+
+The unrestricted baseline passed. No airgap or domain-block policy is active.
+
+### Airgap pre-behavior verification
+
+- Enabled airgap for `172.16.0.124` with `www.example.net` as the sole allowed
+  domain.
+- Resolved and allowed:
+  - `104.20.21.8`
+  - `172.66.175.59`
+- `WP3_AIRGAP` contains both allows, a client-wide reject and final RETURN.
+- `WP3_AIRGAP_PROXY` contains equivalent original-destination allows, a
+  redirected-HTTP reject and final RETURN.
+- `WP3_MITM_POLICY` dispatches first to `WP3_AIRGAP_PROXY`, then returns.
+- `WP3_AIRGAP` is FORWARD rule 1.
+- Active verifier report:
+  `/home/******/wifipumpkin3/reports/wp3-verify-20261203-180428.txt`.
+- `PASS: 17`, `WARN: 0`, `FAIL: 0`.
+
+The airgap structure gate passed. Allowed and rejected traffic behavior remains
+pending.
+
+Airgap HTTP behavior:
+
+- Safari successfully opened the allowed
+  `http://www.example.net/?wp3=airgapallowed1806`.
+- Mitmproxy captured the matching request to allowed original destination
+  `104.20.21.8`.
+- The first proxy allow rule counted 12 packets / 1,420 bytes.
+- Safari could not connect to non-allowed
+  `http://www.example.org/?wp3=airgapblocked1806`.
+- The mitmproxy log contained no blocked tag.
+- The proxy reject rule counted 4 packets / 256 bytes.
+- The FORWARD client-wide reject counted 69 packets / 25,630 bytes, confirming
+  non-proxied traffic remains isolated.
+
+The core allowed/blocked HTTP gate passed. HTTPS, portal availability and final
+active verification remain pending.
+
+Final active airgap gates:
+
+- Non-allowed `https://www.example.org/` failed as expected.
+- The FORWARD reject increased from 69 to 215 packets.
+- The portal remained reachable at `172.16.0.1:8080`.
+- Active verifier report:
+  `/home/******/wifipumpkin3/reports/wp3-verify-20261203-181215.txt`.
+- `PASS: 17`, `WARN: 0`, `FAIL: 0`.
+
+**Airgap result:** Pass. Allowed proxied HTTP succeeded; prohibited proxied
+HTTP was rejected before mitmproxy; non-proxied HTTPS remained blocked in
+FORWARD; portal and managed-mode consistency survived. Rollback and recovery
+remain pending.
+
+Airgap rollback and recovery:
+
+- `wp3-disable-airgap.sh` removed the allowlist and proxy policy.
+- `WP3_MITM_POLICY` returned to `RETURN` only.
+- `WP3_AIRGAP` is absent.
+- `WP3_AIRGAP_PROXY` is absent.
+- The FORWARD airgap hook is absent.
+- Safari recovered unrestricted HTTP access.
+- Mitmproxy captured the fresh recovery request tagged
+  `airgaprecovery1890` from `172.16.0.124` to `104.20.26.136`.
+- Recovery verifier report remained:
+  `/home/******/wifipumpkin3/reports/wp3-verify-20261203-181341.txt`.
+- `PASS: 17`, `WARN: 0`, `FAIL: 0`.
+
+**Airgap rollback result:** Pass. No airgap state remains and unrestricted
+proxied HTTP recovered.
+
+### Domain-block pre-behavior verification
+
+- Enabled domain blocking for `172.16.0.124` and `www.example.org`.
+- Resolved and blocked:
+  - `104.20.26.136`
+  - `172.66.157.237`
+- `WP3_DOMAIN_BLOCK` contains both forwarded-address rejects and final RETURN.
+- `WP3_DOMAIN_BLOCK_PROXY` contains equivalent original-destination rejects
+  and final RETURN.
+- `WP3_MITM_POLICY` dispatches first to `WP3_DOMAIN_BLOCK_PROXY`, then returns.
+- `WP3_DOMAIN_BLOCK` is FORWARD rule 1.
+- Active verifier report:
+  `/home/******/wifipumpkin3/reports/wp3-verify-20261203-182309.txt`.
+- `PASS: 17`, `WARN: 0`, `FAIL: 0`.
+
+The domain-block structure gate passed. Blocked and unblocked traffic behavior
+remains pending.
+
+Domain-block behavior:
+
+- Blocked `http://www.example.org/?wp3=domainblocked1825` failed.
+- The mitmproxy log contained no blocked tag.
+- Both proxy reject rules counted 11 packets / 704 bytes.
+- Unblocked `http://www.example.net/?wp3=domainallowed1825` opened.
+- Mitmproxy captured the matching allowed request to `104.20.21.8`.
+- Blocked `https://www.example.org/` failed.
+- FORWARD block counters increased for both resolved addresses.
+- The portal remained reachable at `172.16.0.1:8080`.
+- Active verifier report:
+  `/home/******/wifipumpkin3/reports/wp3-verify-20261203-192325.txt`.
+- `PASS: 17`, `WARN: 0`, `FAIL: 0`.
+
+**Domain-block result:** Pass. Prohibited proxied HTTP was rejected before
+mitmproxy, non-proxied HTTPS remained blocked in FORWARD, unblocked HTTP still
+used mitmproxy, and portal/managed consistency survived. Rollback and recovery
+remain pending.
+
+Domain-block rollback and recovery:
+
+- `wp3-unblock-domains.sh` removed domain blocking and proxy policy.
+- `WP3_MITM_POLICY` returned to `RETURN` only.
+- `WP3_DOMAIN_BLOCK` is absent.
+- `WP3_DOMAIN_BLOCK_PROXY` is absent.
+- The FORWARD domain-block hook is absent.
+- Safari successfully reopened the formerly blocked
+  `http://www.example.org/?wp3=domainrecovery1925`.
+- Mitmproxy captured the matching recovery request to `104.20.26.136`.
+- Recovery verifier report:
+  `/home/******/wifipumpkin3/reports/wp3-verify-20261203-192517.txt`.
+- `PASS: 17`, `WARN: 0`, `FAIL: 0`.
+- Limit IP Address Tracking was restored to its original enabled state.
+
+**Domain-block rollback result:** Pass. No domain-block state remains and
+unrestricted proxied HTTP recovered.
+
+Step 6 policy behavior is complete. Final integrated shutdown and stopped-state
+verification remain pending.
+
+### Final integrated shutdown
+
+- Before-stop baseline:
+  `/home/******/wifipumpkin3/baseline/current-20261203-192906`.
+- Every client redirect and INPUT accept was removed first.
+- Mitmproxy stopped.
+- `WP3_MITM_INPUT` and `WP3_MITM_POLICY` were flushed and deleted.
+- WP3 was stopped through its tmux session.
+- After-stop baseline:
+  `/home/******/wifipumpkin3/baseline/current-20261203-192926`.
+- The stop operation completed without errors.
+- Network-isolation infrastructure was not modified.
+
+Final stopped-state verification remains pending.
+
+Final stopped-state verification:
+
+- Managed-mode marker is absent.
+- Mitmdump PID file is absent.
+- Port `8081` has no listener.
+- `WP3_MITM_INPUT` is absent.
+- `WP3_MITM_POLICY` is absent.
+- `WP3_AIRGAP` and `WP3_AIRGAP_PROXY` are absent.
+- `WP3_DOMAIN_BLOCK` and `WP3_DOMAIN_BLOCK_PROXY` are absent.
+- `WP3_MITM` exists and contains only `RETURN`.
+- `wlan2` remains inside `wp3-ns` in the expected stopped state.
+
+**Step 6 result:** Complete.
+
+- Transparent proxied HTTP now passes through per-client,
+  original-destination firewall policy before mitmproxy acceptance.
+- Airgap allowed destinations reach mitmproxy; prohibited HTTP is rejected
+  before mitmproxy; prohibited HTTPS remains rejected in FORWARD.
+- Domain-blocked HTTP is rejected before mitmproxy; blocked HTTPS remains
+  rejected in FORWARD; unblocked HTTP continues through mitmproxy.
+- Both controls preserve portal access and clean managed-mode verification.
+- Both controls remove their FORWARD and proxy companion state cleanly.
+- Managed startup synchronizes an active companion; managed shutdown removes
+  only the dispatcher and leaves the policy lifecycle independently owned.
+- Final integrated shutdown restored the stopped Step 2 base state.
+
+**Step 6 status:** Complete. Step 7 may add HTTP-layer addons; Step 8 must
+extend original-destination enforcement to redirected TCP/443 before enabling
+HTTPS interception and must explicitly handle QUIC/UDP443.
+
+Final documentation sync:
+
+- Backed up the Pi documentation with suffix `20261203-194402`.
+- Synced final `APPROACH.md` and `CHANGE_TRACK.md`.
+- Initial local/Pi SHA256 matched:
+  - `APPROACH.md`:
+    `ffffcf38e74c9f133f42af2540c14d5a8657a1294a7a873132dfed7739f70b11`
+  - `CHANGE_TRACK.md` before this audit entry:
+    `47665b10a11799542b5ade819028ff63009c5d5b5ba043a5eb75e39327915e95`
+- This audit entry is included in the final tracker re-sync.
+- Documentation sync did not alter service or firewall runtime state.
+WP3_AIRGAP

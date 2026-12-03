@@ -4,6 +4,12 @@ set -euo pipefail
 
 NS="wp3-ns"
 CHAIN="WP3_DOMAIN_BLOCK"
+PROXY_CHAIN="WP3_DOMAIN_BLOCK_PROXY"
+AIRGAP_CHAIN="WP3_AIRGAP"
+AIRGAP_PROXY_CHAIN="WP3_AIRGAP_PROXY"
+MITM_POLICY_CHAIN="WP3_MITM_POLICY"
+AP="wlan2"
+PROXY_PORT="8081"
 CLIENT="${1:-}"
 
 if [[ $EUID -ne 0 ]]; then
@@ -43,13 +49,20 @@ if not ipaddress.ip_address("172.16.0.100") <= ip <= ipaddress.ip_address("172.1
     raise SystemExit("Client IP must be within 172.16.0.100-172.16.0.150")
 PY
 
-if ! ip netns list | grep -q "^${NS}[[:space:]]"; then
+if ! ip netns list | grep -Eq "^${NS}([[:space:]]|$)"; then
     echo "ERROR: Network namespace $NS does not exist."
     exit 1
 fi
 
 if ! ip netns exec "$NS" iptables -S FORWARD >/dev/null 2>&1; then
     echo "ERROR: Cannot access the FORWARD chain in namespace $NS."
+    exit 1
+fi
+
+if ip netns exec "$NS" iptables -C FORWARD -j "$AIRGAP_CHAIN" 2>/dev/null ||
+   ip netns exec "$NS" iptables -S "$AIRGAP_PROXY_CHAIN" >/dev/null 2>&1; then
+    echo "ERROR: $AIRGAP_CHAIN is active."
+    echo "Run sudo ./wp3-disable-airgap.sh before blocking domains."
     exit 1
 fi
 
@@ -71,6 +84,8 @@ fi
 
 ip netns exec "$NS" iptables -N "$CHAIN" 2>/dev/null || true
 ip netns exec "$NS" iptables -F "$CHAIN"
+ip netns exec "$NS" iptables -N "$PROXY_CHAIN" 2>/dev/null || true
+ip netns exec "$NS" iptables -F "$PROXY_CHAIN"
 
 for address in "${!resolved[@]}"; do
     domain="${resolved[$address]}"
@@ -78,9 +93,15 @@ for address in "${!resolved[@]}"; do
     ip netns exec "$NS" iptables -A "$CHAIN" \
         -s "$CLIENT/32" -d "$address/32" \
         -j REJECT --reject-with icmp-admin-prohibited
+    ip netns exec "$NS" iptables -A "$PROXY_CHAIN" \
+        -i "$AP" -s "$CLIENT/32" \
+        -p tcp --dport "$PROXY_PORT" \
+        -m conntrack --ctorigdst "$address/32" --ctorigdstport 80 \
+        -j REJECT --reject-with tcp-reset
 done
 
 ip netns exec "$NS" iptables -A "$CHAIN" -j RETURN
+ip netns exec "$NS" iptables -A "$PROXY_CHAIN" -j RETURN
 
 while ip netns exec "$NS" iptables -C FORWARD -j "$CHAIN" 2>/dev/null; do
     ip netns exec "$NS" iptables -D FORWARD -j "$CHAIN"
@@ -88,9 +109,21 @@ done
 
 ip netns exec "$NS" iptables -I FORWARD 1 -j "$CHAIN"
 
+if ip netns exec "$NS" iptables -S "$MITM_POLICY_CHAIN" >/dev/null 2>&1; then
+    while ip netns exec "$NS" iptables \
+        -C "$MITM_POLICY_CHAIN" -j "$PROXY_CHAIN" 2>/dev/null; do
+        ip netns exec "$NS" iptables \
+            -D "$MITM_POLICY_CHAIN" -j "$PROXY_CHAIN"
+    done
+    ip netns exec "$NS" iptables -I "$MITM_POLICY_CHAIN" 1 -j "$PROXY_CHAIN"
+fi
+
 echo
 echo "Domain blocking is active for $CLIENT."
 echo "Resolved IPv4 addresses are blocked before WP3_AUTH is evaluated."
+echo "Redirected HTTP is blocked by original destination before proxy acceptance."
 echo "Run sudo ./wp3-unblock-domains.sh to remove the block."
 echo
 ip netns exec "$NS" iptables -L "$CHAIN" -n -v --line-numbers
+echo
+ip netns exec "$NS" iptables -L "$PROXY_CHAIN" -n -v --line-numbers

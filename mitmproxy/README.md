@@ -230,6 +230,33 @@ sudo ./mitmproxy/wp3-mitmproxy-firewall.sh verify-mode
 Do not use the standalone controller for normal proxy-mode startup. It remains
 available for isolated diagnostics.
 
+## Step 6: transparent-proxy network policy
+
+The existing airgap and domain-block controls continue to enforce non-proxied
+traffic in `FORWARD`. Managed proxy mode adds `WP3_MITM_POLICY` ahead of every
+per-client accept in `WP3_MITM_INPUT`.
+
+When airgap or domain blocking is active, its companion chain:
+
+- matches the original client address;
+- matches conntrack's original destination address and port;
+- rejects prohibited redirected TCP/80 before mitmproxy accepts it.
+
+The companion chains are:
+
+- `WP3_AIRGAP_PROXY`;
+- `WP3_DOMAIN_BLOCK_PROXY`.
+
+Only one policy can be active. Enabling one while the other is active fails
+without intentionally replacing it. Disabling a policy removes its FORWARD
+hook, dispatcher hook and both owned chains. If a policy is enabled while
+managed proxy mode is stopped, the companion remains unhooked until managed
+startup creates `WP3_MITM_POLICY` and synchronizes it.
+
+This preserves per-client enforcement. Filtering only mitmproxy's outbound
+connections would identify the shared proxy process, not the originating
+client, and is therefore not used as the isolation boundary.
+
 ## Runtime files
 
 The ignored `mitmproxy/.state/` directory contains:

@@ -278,15 +278,23 @@ hooks are independent of HTTP proxy request processing.
 
 ### Airgap
 
-The current airgap policy is `FORWARD`-based. Transparent proxy connections
-terminate locally and create new outbound connections, so airgap enforcement
-must be extended before proxy mode can be declared compatible.
+The existing `WP3_AIRGAP` chain remains responsible for forwarded traffic.
+Transparent HTTP first enters a companion `WP3_AIRGAP_PROXY` chain through
+`WP3_MITM_POLICY`. The companion matches the client and conntrack original
+destination before `WP3_MITM_INPUT` accepts the redirected connection.
+Disallowed HTTP therefore never reaches mitmproxy.
 
 ### IP-based domain blocking
 
-The current domain block is also `FORWARD`-based and needs the same transparent
-proxy review. HTTP hostname rules may later be implemented as mitmproxy addons,
-but they do not replace network isolation.
+The existing `WP3_DOMAIN_BLOCK` chain remains responsible for forwarded
+traffic. `WP3_DOMAIN_BLOCK_PROXY` applies the same resolved-address policy to
+redirected HTTP by matching conntrack original destination before proxy
+acceptance. HTTP hostname rules may later be implemented as mitmproxy addons,
+but they do not replace this network isolation.
+
+Airgap and domain-block modes are mutually exclusive. Their proxy companion
+chains can remain while proxy mode is stopped; managed startup discovers the
+active companion and synchronizes the policy dispatcher.
 
 ### IPv6 and QUIC
 
@@ -324,7 +332,7 @@ around HTTP/HTTPS policy.
 - Verify captive behavior is unchanged.
 - Verify rollback removes only WP3 mitmproxy-owned rules.
 
-### Step 3: One-client HTTP routing — next
+### Step 3: One-client HTTP routing — complete
 
 - Change the proxy listener to the validated redirect-capable bind address.
 - Manually enable HTTP redirect routing.
@@ -333,7 +341,7 @@ around HTTP/HTTPS policy.
 - Confirm authorized HTTP appears in mitmproxy.
 - Confirm disabling proxy routing restores direct Internet access.
 
-### Step 4: Lifecycle integration
+### Step 4: Lifecycle integration — complete
 
 - Add `[mitmproxy]` argument handling to `wp3-start.sh`.
 - Start and verify the proxy before enabling routing.
@@ -341,14 +349,15 @@ around HTTP/HTTPS policy.
 - Add proxy mode checks to `wp3-verify.sh`.
 - Validate portal-only and proxy-enabled start/stop cycles.
 
-### Step 5: DNS outage regression
+### Step 5: DNS outage regression — complete with documented limitation
 
 - Re-run total and provider-specific DNS outage tests.
 - Confirm timeouts and recovery with proxy mode enabled.
 
-### Step 6: Airgap and domain policy adaptation
+### Step 6: Airgap and domain policy adaptation — complete
 
-- Extend enforcement to cover transparent proxy traffic.
+- Add original-destination proxy policy dispatch before client accepts.
+- Extend airgap and domain scripts with symmetric proxy companion chains.
 - Prove mitmproxy cannot become an isolation escape path.
 
 ### Step 7: HTTP addons

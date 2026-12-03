@@ -184,6 +184,10 @@ else
         fail "WP3_MITM_INPUT exists while proxy mode is inactive"
         orphaned_proxy=1
     fi
+    if sudo ip netns exec "$NS" iptables -S WP3_MITM_POLICY >/dev/null 2>&1; then
+        fail "WP3_MITM_POLICY exists while proxy mode is inactive"
+        orphaned_proxy=1
+    fi
     if sudo ip netns exec "$NS" iptables -t nat -S WP3_MITM 2>/dev/null |
         grep -q -- '--to-ports 8081'; then
         fail "Port 8081 redirect exists while proxy mode is inactive"

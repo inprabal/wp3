@@ -8,6 +8,9 @@ UPLINK="${WP3_MITMPROXY_UPLINK:-veth-wp3-ns}"
 PROXY_PORT="${WP3_MITMPROXY_PORT:-8081}"
 CHAIN="WP3_MITM"
 INPUT_CHAIN="WP3_MITM_INPUT"
+POLICY_CHAIN="WP3_MITM_POLICY"
+AIRGAP_PROXY_CHAIN="WP3_AIRGAP_PROXY"
+DOMAIN_BLOCK_PROXY_CHAIN="WP3_DOMAIN_BLOCK_PROXY"
 AUTH_CHAIN="WP3_AUTH"
 CAPTIVE_CHAIN="WP3_CAPTIVE"
 MODE="DRY-RUN"
@@ -113,6 +116,18 @@ input_chain_exists() {
     iptables_ns -S "$INPUT_CHAIN" >/dev/null 2>&1
 }
 
+policy_chain_exists() {
+    iptables_ns -S "$POLICY_CHAIN" >/dev/null 2>&1
+}
+
+airgap_proxy_chain_exists() {
+    iptables_ns -S "$AIRGAP_PROXY_CHAIN" >/dev/null 2>&1
+}
+
+domain_block_proxy_chain_exists() {
+    iptables_ns -S "$DOMAIN_BLOCK_PROXY_CHAIN" >/dev/null 2>&1
+}
+
 exact_hook_exists() {
     iptables_ns -t nat -C PREROUTING \
         -i "$AP" -p tcp --dport 80 -j "$CHAIN" 2>/dev/null
@@ -144,6 +159,46 @@ all_input_hook_count() {
     iptables_ns -S INPUT |
         grep -Ec -- "^-A INPUT( .*)? -j $INPUT_CHAIN$" ||
         true
+}
+
+policy_dispatch_exists() {
+    iptables_ns -C "$INPUT_CHAIN" \
+        -i "$AP" -p tcp --dport "$PROXY_PORT" \
+        -m conntrack --ctorigdstport 80 \
+        -j "$POLICY_CHAIN" 2>/dev/null
+}
+
+policy_return_exists() {
+    iptables_ns -C "$POLICY_CHAIN" -j RETURN 2>/dev/null
+}
+
+policy_target_hook_count() {
+    local target="$1"
+
+    if ! policy_chain_exists; then
+        echo 0
+        return
+    fi
+    iptables_ns -S "$POLICY_CHAIN" |
+        grep -Fxc -- "-A $POLICY_CHAIN -j $target" ||
+        true
+}
+
+active_proxy_policy_chain() {
+    local airgap=0 domain_block=0
+
+    airgap_proxy_chain_exists && airgap=1
+    domain_block_proxy_chain_exists && domain_block=1
+
+    if (( airgap && domain_block )); then
+        echo "ERROR: Both proxy policy chains exist; only one may be active." >&2
+        return 1
+    fi
+    if (( airgap )); then
+        printf '%s\n' "$AIRGAP_PROXY_CHAIN"
+    elif (( domain_block )); then
+        printf '%s\n' "$DOMAIN_BLOCK_PROXY_CHAIN"
+    fi
 }
 
 client_redirect_exists() {
@@ -276,6 +331,7 @@ validate_authorized_client() {
 validate_owned_rules() {
     local exact_count all_count unexpected_rules
     local exact_input_count all_input_count unexpected_input_rules
+    local active_policy unexpected_policy_rules
 
     exact_count="$(exact_hook_count)"
     all_count="$(all_hook_count)"
@@ -313,12 +369,45 @@ validate_owned_rules() {
         unexpected_input_rules="$(
             iptables_ns -S "$INPUT_CHAIN" |
                 grep -Ev -- \
-                    "^-N $INPUT_CHAIN$|^-A $INPUT_CHAIN -s 172\\.16\\.0\\.[0-9]+/32 -i $AP -p tcp -m tcp --dport $PROXY_PORT -m conntrack --ctorigdstport 80 -j ACCEPT$|^-A $INPUT_CHAIN -i $AP -p tcp -m tcp --dport $PROXY_PORT -j REJECT --reject-with tcp-reset$|^-A $INPUT_CHAIN -j RETURN$" ||
+                    "^-N $INPUT_CHAIN$|^-A $INPUT_CHAIN -i $AP -p tcp -m tcp --dport $PROXY_PORT -m conntrack --ctorigdstport 80 -j $POLICY_CHAIN$|^-A $INPUT_CHAIN -s 172\\.16\\.0\\.[0-9]+/32 -i $AP -p tcp -m tcp --dport $PROXY_PORT -m conntrack --ctorigdstport 80 -j ACCEPT$|^-A $INPUT_CHAIN -i $AP -p tcp -m tcp --dport $PROXY_PORT -j REJECT --reject-with tcp-reset$|^-A $INPUT_CHAIN -j RETURN$" ||
                 true
         )"
         if [[ -n "$unexpected_input_rules" ]]; then
             echo "ERROR: $INPUT_CHAIN contains rules not owned by WP3 mitmproxy:" >&2
             printf '%s\n' "$unexpected_input_rules" >&2
+            exit 1
+        fi
+    fi
+
+    if { input_chain_exists && ! policy_chain_exists; } ||
+       { ! input_chain_exists && policy_chain_exists; }; then
+        echo "ERROR: $INPUT_CHAIN and $POLICY_CHAIN must exist together." >&2
+        exit 1
+    fi
+
+    if ! active_policy="$(active_proxy_policy_chain)"; then
+        exit 1
+    fi
+    if policy_chain_exists; then
+        unexpected_policy_rules="$(
+            iptables_ns -S "$POLICY_CHAIN" |
+                grep -Ev -- \
+                    "^-N $POLICY_CHAIN$|^-A $POLICY_CHAIN -j $AIRGAP_PROXY_CHAIN$|^-A $POLICY_CHAIN -j $DOMAIN_BLOCK_PROXY_CHAIN$|^-A $POLICY_CHAIN -j RETURN$" ||
+                true
+        )"
+        if [[ -n "$unexpected_policy_rules" ]]; then
+            echo "ERROR: $POLICY_CHAIN contains rules not owned by WP3 mitmproxy:" >&2
+            printf '%s\n' "$unexpected_policy_rules" >&2
+            exit 1
+        fi
+        if [[ -n "$active_policy" ]]; then
+            if (( $(policy_target_hook_count "$active_policy") != 1 )); then
+                echo "ERROR: $POLICY_CHAIN does not dispatch to $active_policy exactly once." >&2
+                exit 1
+            fi
+        elif (( $(policy_target_hook_count "$AIRGAP_PROXY_CHAIN") != 0 ||
+                  $(policy_target_hook_count "$DOMAIN_BLOCK_PROXY_CHAIN") != 0 )); then
+            echo "ERROR: $POLICY_CHAIN dispatches to an inactive proxy policy." >&2
             exit 1
         fi
     fi
@@ -352,12 +441,15 @@ show_status() {
     if ! input_chain_exists; then
         echo "  INPUT chain: absent"
         echo "  INPUT hook:  absent"
+        echo "  Policy:      absent"
     else
         input_line="$(input_hook_line)"
         echo "  INPUT chain: present"
         echo "  INPUT hook:  INPUT line ${input_line:-missing}"
         echo
         iptables_ns -S "$INPUT_CHAIN"
+        echo
+        iptables_ns -S "$POLICY_CHAIN"
     fi
 
     return "$status"
@@ -400,8 +492,9 @@ verify_applied_state() {
         return 1
     fi
 
-    if input_chain_exists || (( $(all_input_hook_count) != 0 )); then
-        echo "ERROR: Step 2 state must not contain $INPUT_CHAIN." >&2
+    if input_chain_exists || policy_chain_exists ||
+       (( $(all_input_hook_count) != 0 )); then
+        echo "ERROR: Step 2 state must not contain proxy INPUT chains." >&2
         return 1
     fi
 }
@@ -457,7 +550,7 @@ verify_mode_prepared() {
 }
 
 verify_mode_structure() {
-    local input_line last_rule rule_count
+    local active_policy first_rule input_line last_rule policy_rule_count rule_count
 
     verify_nat_base || return 1
 
@@ -478,11 +571,19 @@ verify_mode_structure() {
 
     direct_reject_exists || return 1
     input_return_exists || return 1
+    policy_dispatch_exists || return 1
+    policy_return_exists || return 1
+
+    first_rule="$(iptables_ns -S "$INPUT_CHAIN" | grep '^-A ' | head -n 1)"
+    if [[ "$first_rule" != "-A $INPUT_CHAIN -i $AP -p tcp -m tcp --dport $PROXY_PORT -m conntrack --ctorigdstport 80 -j $POLICY_CHAIN" ]]; then
+        echo "ERROR: $INPUT_CHAIN must dispatch proxy policy before client accepts." >&2
+        return 1
+    fi
 
     rule_count="$(
         iptables_ns -S "$INPUT_CHAIN" | grep -c '^-A ' || true
     )"
-    if (( rule_count != $(client_input_accept_count) + 2 )); then
+    if (( rule_count != $(client_input_accept_count) + 3 )); then
         echo "ERROR: $INPUT_CHAIN contains an unexpected number of rules." >&2
         return 1
     fi
@@ -490,6 +591,28 @@ verify_mode_structure() {
     last_rule="$(iptables_ns -S "$INPUT_CHAIN" | tail -n 1)"
     if [[ "$last_rule" != "-A $INPUT_CHAIN -j RETURN" ]]; then
         echo "ERROR: $INPUT_CHAIN must end with RETURN." >&2
+        return 1
+    fi
+
+    if ! active_policy="$(active_proxy_policy_chain)"; then
+        return 1
+    fi
+    policy_rule_count="$(
+        iptables_ns -S "$POLICY_CHAIN" | grep -c '^-A ' || true
+    )"
+    if [[ -n "$active_policy" ]]; then
+        if (( policy_rule_count != 2 ||
+              $(policy_target_hook_count "$active_policy") != 1 )); then
+            echo "ERROR: $POLICY_CHAIN does not match active policy $active_policy." >&2
+            return 1
+        fi
+    elif (( policy_rule_count != 1 )); then
+        echo "ERROR: $POLICY_CHAIN must contain only RETURN without an active policy." >&2
+        return 1
+    fi
+    last_rule="$(iptables_ns -S "$POLICY_CHAIN" | tail -n 1)"
+    if [[ "$last_rule" != "-A $POLICY_CHAIN -j RETURN" ]]; then
+        echo "ERROR: $POLICY_CHAIN must end with RETURN." >&2
         return 1
     fi
 }
@@ -638,7 +761,20 @@ remove_chain() {
 }
 
 install_mode_rules() {
+    local active_policy
+
+    active_policy="$(active_proxy_policy_chain)"
+    iptables_ns -N "$POLICY_CHAIN"
+    if [[ -n "$active_policy" ]]; then
+        iptables_ns -A "$POLICY_CHAIN" -j "$active_policy"
+    fi
+    iptables_ns -A "$POLICY_CHAIN" -j RETURN
+
     iptables_ns -N "$INPUT_CHAIN"
+    iptables_ns -A "$INPUT_CHAIN" \
+        -i "$AP" -p tcp --dport "$PROXY_PORT" \
+        -m conntrack --ctorigdstport 80 \
+        -j "$POLICY_CHAIN"
     iptables_ns -A "$INPUT_CHAIN" \
         -i "$AP" -p tcp --dport "$PROXY_PORT" \
         -j REJECT --reject-with tcp-reset
@@ -655,7 +791,9 @@ prepare_mode() {
     echo "Mode: $MODE"
     echo
     echo "Planned changes:"
-    echo "  - Create $INPUT_CHAIN and place its hook first in INPUT."
+    echo "  - Create $INPUT_CHAIN and $POLICY_CHAIN."
+    echo "  - Dispatch redirected HTTP through proxy policy before client accepts."
+    echo "  - Place the $INPUT_CHAIN hook first in INPUT."
     echo "  - Reject direct $AP connections to local port $PROXY_PORT."
     echo "  - Keep per-client accepts and NAT redirects empty."
 
@@ -680,6 +818,8 @@ prepare_mode() {
         done
         iptables_ns -F "$INPUT_CHAIN" 2>/dev/null || true
         iptables_ns -X "$INPUT_CHAIN" 2>/dev/null || true
+        iptables_ns -F "$POLICY_CHAIN" 2>/dev/null || true
+        iptables_ns -X "$POLICY_CHAIN" 2>/dev/null || true
         echo "ERROR: Mode preparation failed and was rolled back." >&2
         exit 1
     fi
@@ -717,7 +857,7 @@ prepare_http() {
         install_mode_rules
     fi
     if ! client_input_accept_exists; then
-        iptables_ns -I "$INPUT_CHAIN" 1 \
+        iptables_ns -I "$INPUT_CHAIN" 2 \
             -i "$AP" -s "$CLIENT/32" \
             -p tcp --dport "$PROXY_PORT" \
             -m conntrack --ctorigdstport 80 \
@@ -760,7 +900,7 @@ enable_http() {
     fi
 
     if ! client_input_accept_exists; then
-        iptables_ns -I "$INPUT_CHAIN" 1 \
+        iptables_ns -I "$INPUT_CHAIN" 2 \
             -i "$AP" -s "$CLIENT/32" \
             -p tcp --dport "$PROXY_PORT" \
             -m conntrack --ctorigdstport 80 \
@@ -937,7 +1077,7 @@ unprepare_mode() {
     echo
     echo "Planned changes:"
     echo "  - Remove the INPUT hook to $INPUT_CHAIN."
-    echo "  - Flush and delete $INPUT_CHAIN."
+    echo "  - Flush and delete $INPUT_CHAIN and $POLICY_CHAIN."
     echo "  - Leave the Step 2 NAT chain intact."
 
     if [[ "$MODE" == "DRY-RUN" ]]; then
@@ -954,9 +1094,14 @@ unprepare_mode() {
         iptables_ns -F "$INPUT_CHAIN"
         iptables_ns -X "$INPUT_CHAIN"
     fi
+    if policy_chain_exists; then
+        iptables_ns -F "$POLICY_CHAIN"
+        iptables_ns -X "$POLICY_CHAIN"
+    fi
 
-    if input_chain_exists || (( $(all_input_hook_count) != 0 )); then
-        echo "ERROR: Failed to remove $INPUT_CHAIN." >&2
+    if input_chain_exists || policy_chain_exists ||
+       (( $(all_input_hook_count) != 0 )); then
+        echo "ERROR: Failed to remove proxy INPUT protection chains." >&2
         exit 1
     fi
 
