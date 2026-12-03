@@ -5,6 +5,9 @@ This directory contains WP3-specific mitmproxy controls and rules.
 The complete design, lifecycle contract and phased implementation plan are in
 [`APPROACH.md`](APPROACH.md).
 
+Planned and completed Raspberry Pi changes, verification evidence and rollback
+records are maintained in [`CHANGE_TRACK.md`](CHANGE_TRACK.md).
+
 ## Step 1: isolated transparent proxy startup
 
 Step 1 starts mitmproxy inside `wp3-ns` without redirecting client traffic.
@@ -77,6 +80,50 @@ sudo ./mitmproxy/wp3-mitmproxy-control.sh stop
 
 The controller sends `SIGTERM` to the exact PID it started and refuses to stop
 an unrelated process.
+
+## Step 2: empty proxy firewall chain
+
+Step 2 introduces `WP3_MITM` without redirecting traffic to mitmproxy.
+Mutating commands are dry runs unless `--apply` is supplied.
+
+Preview:
+
+```bash
+sudo ./mitmproxy/wp3-mitmproxy-firewall.sh apply
+```
+
+Apply:
+
+```bash
+sudo ./mitmproxy/wp3-mitmproxy-firewall.sh apply --apply
+```
+
+Status:
+
+```bash
+sudo ./mitmproxy/wp3-mitmproxy-firewall.sh status
+```
+
+Preview rollback:
+
+```bash
+sudo ./mitmproxy/wp3-mitmproxy-firewall.sh remove
+```
+
+Apply rollback:
+
+```bash
+sudo ./mitmproxy/wp3-mitmproxy-firewall.sh remove --apply
+```
+
+The applied chain must contain only:
+
+```text
+-A WP3_MITM -j RETURN
+```
+
+Its TCP/80 `PREROUTING` hook must appear immediately after `WP3_CAPTIVE`.
+Step 2 never creates a redirect to port `8081`.
 
 ## Runtime files
 

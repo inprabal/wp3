@@ -309,7 +309,7 @@ around HTTP/HTTPS policy.
 - Verified the portal remains responsive.
 - Verified a clean stop/restart cycle.
 
-### Step 2: Empty proxy chain — next
+### Step 2: Empty proxy chain — complete
 
 - Add a WP3-specific mitmproxy firewall helper under `mitmproxy/`.
 - Create `WP3_MITM`.
@@ -318,7 +318,7 @@ around HTTP/HTTPS policy.
 - Verify captive behavior is unchanged.
 - Verify rollback removes only WP3 mitmproxy-owned rules.
 
-### Step 3: One-client HTTP routing
+### Step 3: One-client HTTP routing — next
 
 - Change the proxy listener to the validated redirect-capable bind address.
 - Manually enable HTTP redirect routing.
@@ -371,19 +371,22 @@ Every phase must demonstrate:
 
 ## Pause state
 
-At the end of Step 1:
+At the end of Step 2:
 
 - the captive portal remains running;
 - no client is authorized;
 - DNS outage is disabled;
 - no NAT rule redirects traffic to port `8081`;
-- the proxy controller and documentation are deployed;
-- mitmproxy may be stopped safely because no traffic depends on it.
+- `WP3_MITM` follows `WP3_CAPTIVE` in `PREROUTING`;
+- `WP3_MITM` contains only `RETURN`;
+- the proxy controller, firewall helper and documentation are deployed;
+- mitmproxy is stopped and no traffic depends on it.
 
 ## Next-session restart point
 
-1. Confirm the repository worktree and commit Step 1 if needed.
+1. Confirm the repository worktree and commit Step 2 if needed.
 2. Confirm the portal-only baseline on the Pi.
 3. Start mitmproxy with the standalone controller.
-4. Re-run the Step 1 listener and no-redirect checks.
-5. Implement Step 2 only after those checks pass.
+4. Re-run the listener and empty-chain checks.
+5. Design and approve the redirect-capable listener and direct-access
+   protection before implementing Step 3.
