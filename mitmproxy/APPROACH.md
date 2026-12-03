@@ -89,6 +89,7 @@ Usage: wp3-start.sh [mitmproxy]
 | `mitmproxy/wp3-mitmproxy-control.sh` | Start, verify, report and stop mitmdump inside `wp3-ns` |
 | `mitmproxy/wp3-mitmproxy-firewall.sh` | Create, enable, disable and verify per-client `WP3_MITM` routing |
 | `mitmproxy/wp3-mitmproxy-mode.sh` | Serialize managed proxy-mode startup, synchronization and shutdown |
+| `mitmproxy/addons/wp3_diagnostic.py` | Write privacy-limited structured HTTP diagnostics |
 | iptables controls | Enforce authorization, DNS outage, airgap and network isolation |
 | mitmproxy addons | Apply HTTP/HTTPS request behavior after network isolation allows traffic |
 
@@ -360,10 +361,14 @@ around HTTP/HTTPS policy.
 - Extend airgap and domain scripts with symmetric proxy companion chains.
 - Prove mitmproxy cannot become an isolation escape path.
 
-### Step 7: HTTP addons
+### Step 7: HTTP addons — diagnostic logging complete
 
-- Add domain timeout, blocking, throttling or diagnostic addons under
-  `mitmproxy/`.
+- Add privacy-limited structured HTTP diagnostics under `mitmproxy/addons/`.
+- Keep headers, cookies, bodies and query strings out of the diagnostic log.
+- Validate lifecycle and successful response records.
+- Validate the failed-flow hook in isolation; retain live failed-flow coverage
+  as a documented limitation.
+- Defer behavior-changing blocking, timeout and throttling addons.
 
 ### Step 8: HTTPS
 

@@ -1718,4 +1718,224 @@ Final documentation sync:
     `47665b10a11799542b5ade819028ff63009c5d5b5ba043a5eb75e39327915e95`
 - This audit entry is included in the final tracker re-sync.
 - Documentation sync did not alter service or firewall runtime state.
+
+## Step 7: HTTP diagnostic addon
+
+**Status:** Local implementation complete; not deployed.
+
+The operator selected diagnostic logging as the first HTTP addon. Blocking,
+timeout and throttling behavior remain deferred.
+
+### Local implementation
+
+- Added `mitmproxy/addons/wp3_diagnostic.py`.
+- Extended the controller to:
+  - require the addon file;
+  - create a timestamped `0640` JSONL diagnostic file;
+  - load the addon during managed startup;
+  - pass its absolute output path as a mitmproxy option;
+  - expose `DIAGNOSTIC_LOG` in `current-run.env`;
+  - print the diagnostic path at startup.
+- Each response or failed flow records:
+  - UTC timestamp and flow ID;
+  - client IP;
+  - method, scheme, hostname, port and path;
+  - original destination;
+  - status or flow error;
+  - elapsed milliseconds.
+- Headers, cookies, bodies and query strings are intentionally excluded.
+- Runtime write failures are logged explicitly and raised.
+
+### Local validation
+
+- Addon Python syntax passed.
+- Controller Bash syntax passed.
+- Mitmproxy 12.2.3 API inspection confirmed `OptionsError`,
+  `flow.Error.msg` and HTTP flow field availability.
+- An isolated fake-flow test confirmed:
+  - valid JSONL output;
+  - client, request, destination, status and duration fields;
+  - removal of query parameters;
+  - absence of headers, cookies, body and query fields;
+  - rejection of a relative diagnostic path.
+- Git whitespace validation passed for the addon and controller.
+
+### Planned Raspberry Pi deployment
+
+1. Back up and deploy the controller and documentation.
+2. Add the new `mitmproxy/addons/wp3_diagnostic.py` as a readable project file.
+3. Verify local/Pi hashes and remote Python/Bash syntax.
+4. Keep the stopped Step 2 runtime unchanged.
+
+### Planned runtime validation
+
+1. Start managed mode without an authorized client.
+2. Confirm the diagnostic file is `0640`, owned by the runtime user and listed
+   in `current-run.env`.
+3. Authorize `172.16.0.124`.
+4. Load one tagged HTTP URL.
+5. Confirm exactly one JSON object for the completed flow.
+6. Confirm hostname/path correlation, original destination, status and
+   duration.
+7. Confirm the query marker is absent from the diagnostic record.
+8. Confirm normal mitmdump log and flow capture still work.
+9. Run `wp3-verify.sh` and require `PASS: 17`, `WARN: 0`, `FAIL: 0`.
+10. Stop with `wp3-stop.sh` and confirm diagnostic persistence plus clean
+    runtime shutdown.
+
+### Planned rollback
+
+1. Stop managed mode with `wp3-stop.sh`.
+2. Restore the previous controller from its timestamped backup.
+3. Remove the deployed addon file.
+4. Leave timestamped diagnostic evidence intact unless the operator explicitly
+   requests its removal.
+5. Confirm stopped Step 2 base state.
+
+No Step 7 Raspberry Pi mutation has occurred.
+
+### Deployment completed
+
+- Backed up existing Pi targets with suffix `20261203-200244`.
+- Created `mitmproxy/addons/` as mode `0755`.
+- Added `wp3_diagnostic.py` as mode `0644`.
+- Deployed the updated controller and documentation.
+- Confirmed the controller remains mode `0755`.
+- Remote Python and Bash syntax validation passed.
+- Local and Pi SHA256 matched for all five deployed files.
+- No service or firewall runtime command was executed.
+
+Managed startup and diagnostic runtime validation remain pending.
+
+### Empty diagnostic runtime
+
+- Managed mode started successfully with no authorized client.
+- Diagnostic path:
+  `/home/******/wifipumpkin3/mitmproxy/.state/diagnostic-20261203-211200.jsonl`.
+- The file is mode `0640`, owned by the runtime user/group and initially zero
+  bytes with zero lines.
+- The mitmdump log contained no addon error or traceback.
+- Pre-authorization verifier report:
+  `/home/******/wifipumpkin3/reports/wp3-verify-20261203-222140.txt`.
+- `PASS: 16`, `WARN: 1`, `FAIL: 0`.
+- The warning is the expected absence of an authorized client.
+
+Empty-file startup passed. Client authorization and diagnostic flow validation
+remain pending.
+
+### Diagnostic flow validation
+
+- Client `172.16.0.124` completed authorization.
+- Safari loaded
+  `http://www.example.net/wp3-diagnostic-2223?token=must-not-appear`.
+- Normal mitmdump logging captured the tagged request.
+- The diagnostic log contained exactly one matching response record:
+  - client `172.16.0.124`;
+  - host `www.example.net`;
+  - path `/wp3-diagnostic-2223`;
+  - original destination `104.20.21.8:80`;
+  - status `404`;
+  - duration `520.875` milliseconds.
+- The query value `must-not-appear` was absent from the diagnostic file.
+- The normal flow capture remained non-empty at 28,277 bytes.
+- Authorized verification returned `PASS: 17`, `WARN: 0`, `FAIL: 0`.
+
+Verifier report-path issue:
+
+- The report was written to
+  `/root/wifipumpkin3/reports/wp3-verify-20261203-222646.txt`.
+- Read-only inspection confirmed the deployed verifier itself is
+  `/home/******/wifipumpkin3/wp3-verify.sh`; there is no separate root project
+  involved.
+- Root cause: `REPORT_DIR` used `$HOME`, which changes to `/root` when the
+  verifier is invoked through sudo.
+- Local correction: resolve reports from the verifier's script root as
+  `$ROOT/reports`.
+- Backed up the Pi verifier and tracker with suffix `20261203-222844`.
+- Deployed the corrected verifier and tracker.
+- Confirmed verifier mode `0755`, remote Bash syntax and matching local/Pi
+  SHA256.
+- Corrected verifier report:
+  `/home/******/wifipumpkin3/reports/wp3-verify-20261203-223018.txt`.
+- `PASS: 17`, `WARN: 0`, `FAIL: 0`.
+- The report now remains under the verifier's project-root `reports/`
+  directory regardless of sudo environment.
+
+Successful-response diagnostic validation is complete. Failed-flow diagnostic
+validation remains pending.
+
+Failed-flow validation:
+
+- Safari attempts to `192.0.2.1` and `8.8.8.8` failed without producing a
+  TCP/80 flow in mitmproxy.
+- Neither attempt is claimed as runtime error-hook evidence.
+- Further destination guessing was stopped to avoid an unproductive loop.
+- An isolated fake failed-flow test confirmed:
+  - one `event: error` JSON record;
+  - explicit `connection timed out` error text;
+  - null response status;
+  - non-negative duration;
+  - path `/wp3-diagnostic-error`;
+  - omission of the `must-not-appear` query value.
+
+The response hook is proven in live managed traffic. The error hook is proven
+with isolated addon behavior but not with a live Safari flow.
+
+### Final integrated shutdown
+
+- Before-stop baseline:
+  `/home/******/wifipumpkin3/baseline/current-20261203-224058`.
+- Every client redirect and INPUT accept was removed first.
+- Mitmproxy stopped.
+- `WP3_MITM_INPUT` and `WP3_MITM_POLICY` were removed.
+- WP3 stopped through its tmux session.
+- After-stop baseline:
+  `/home/******/wifipumpkin3/baseline/current-20261203-224119`.
+- Shutdown completed without errors.
+- Network-isolation infrastructure was not modified.
+
+Final stopped-state and diagnostic persistence checks remain pending.
+
+Final stopped-state and persistence verification:
+
+- Managed-mode marker, PID and current-run metadata are absent.
+- Port `8081` has no listener.
+- `WP3_MITM_INPUT` and `WP3_MITM_POLICY` are absent.
+- `WP3_MITM` contains only `RETURN`.
+- `wlan2` remains inside `wp3-ns` in the expected stopped state.
+- Diagnostic file
+  `diagnostic-20261203-211200.jsonl` remains mode `0640`, owned by the runtime
+  user/group and is 4,081 bytes.
+- The file contains 12 structured flow records, including the validated tagged
+  response record.
+
+**Step 7 result:** Complete with one documented validation limitation.
+
+- Managed startup creates and reports a protected timestamped diagnostic file.
+- Live HTTP response traffic produces structured JSONL with the expected
+  client, request, original destination, status and duration fields.
+- Query strings, headers, cookies and bodies are excluded.
+- Existing mitmdump logs and flow captures continue working.
+- Verifier reports are now anchored to the script-root `reports/` directory.
+- Shutdown preserves timestamped diagnostic evidence and restores the stopped
+  Step 2 base state.
+- The addon error hook passed isolated behavior validation, but Safari attempts
+  did not reach mitmproxy and therefore did not provide live error-hook
+  evidence.
+
+**Step 7 status:** Complete. Blocking, timeout and throttling addons remain
+deferred. Step 8 HTTPS work must extend policy enforcement to TCP/443 and
+handle QUIC/UDP443 before enabling interception.
+
+Final Step 7 documentation sync:
+
+- Backed up Pi documentation with suffix `20261203-224925`.
+- Synced final `APPROACH.md` and `CHANGE_TRACK.md`.
+- Initial local/Pi SHA256 matched:
+  - `APPROACH.md`:
+    `f1f2813c430a320d881415b2dc4ceee0c89444cf78a5a4d967a5b9cdc42f8646`
+  - `CHANGE_TRACK.md` before this audit entry:
+    `d2b3c139a3c4d559b02c783eb216427f458b0fd49882e21b751077fd390eb9ea`
+- This audit entry is included in the final tracker re-sync.
+- Documentation sync did not alter service or firewall runtime state.
 WP3_AIRGAP

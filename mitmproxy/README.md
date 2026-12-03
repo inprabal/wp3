@@ -257,6 +257,36 @@ This preserves per-client enforcement. Filtering only mitmproxy's outbound
 connections would identify the shared proxy process, not the originating
 client, and is therefore not used as the isolation boundary.
 
+## Step 7: HTTP diagnostic addon
+
+Managed startup loads `mitmproxy/addons/wp3_diagnostic.py` and creates a
+timestamped `diagnostic-YYYYMMDD-HHMMSS.jsonl` file under
+`mitmproxy/.state/`. The current path is exported as `DIAGNOSTIC_LOG` in
+`current-run.env`.
+
+Each completed or failed HTTP flow writes one JSON object containing:
+
+- UTC timestamp and flow ID;
+- client IP;
+- method, scheme, hostname, port and path;
+- original destination IP and port;
+- response status or explicit flow error;
+- elapsed milliseconds.
+
+The addon deliberately excludes request and response bodies, headers, cookies
+and query strings. Diagnostic files are created as mode `0640` and owned by the
+mitmproxy runtime user.
+
+To inspect the current run:
+
+```bash
+source mitmproxy/.state/current-run.env
+tail -n 20 "$DIAGNOSTIC_LOG"
+```
+
+Diagnostic logging does not replace the full mitmdump log or flow capture.
+Behavior-changing HTTP blocking, timeout and throttling addons remain deferred.
+
 ## Runtime files
 
 The ignored `mitmproxy/.state/` directory contains:
@@ -267,3 +297,4 @@ The ignored `mitmproxy/.state/` directory contains:
 - the isolated mitmproxy configuration and generated CA material;
 - timestamped mitmdump logs;
 - timestamped flow captures.
+- timestamped privacy-limited HTTP diagnostic JSONL logs.

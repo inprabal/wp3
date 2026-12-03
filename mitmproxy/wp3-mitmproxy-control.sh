@@ -9,6 +9,7 @@ LISTEN_HOST="${WP3_MITMPROXY_HOST:-127.0.0.1}"
 LISTEN_PORT="${WP3_MITMPROXY_PORT:-8081}"
 STATE_DIR="${WP3_MITMPROXY_STATE_DIR:-$SCRIPT_DIR/.state}"
 CONF_DIR="$STATE_DIR/conf"
+DIAGNOSTIC_ADDON="$SCRIPT_DIR/addons/wp3_diagnostic.py"
 PID_FILE="$STATE_DIR/mitmdump.pid"
 INFO_FILE="$STATE_DIR/current-run.env"
 START_TIMEOUT="${WP3_MITMPROXY_START_TIMEOUT:-10}"
@@ -71,6 +72,10 @@ validate_environment() {
         echo "ERROR: setpriv executable not found: $SETPRIV_BIN" >&2
         exit 1
     }
+    [[ -r "$DIAGNOSTIC_ADDON" ]] || {
+        echo "ERROR: Diagnostic addon not readable: $DIAGNOSTIC_ADDON" >&2
+        exit 1
+    }
     id "$RUN_USER" >/dev/null 2>&1 || {
         echo "ERROR: Runtime user does not exist: $RUN_USER" >&2
         exit 1
@@ -108,7 +113,8 @@ remove_runtime_files() {
 }
 
 start_proxy() {
-    local run_group run_uid run_gid timestamp log_file capture_file pid elapsed
+    local run_group run_uid run_gid timestamp log_file capture_file
+    local diagnostic_file pid elapsed
 
     validate_environment
     run_group="$(id -gn "$RUN_USER")"
@@ -132,8 +138,10 @@ start_proxy() {
     timestamp="$(date '+%Y%m%d-%H%M%S')"
     log_file="$STATE_DIR/mitmdump-$timestamp.log"
     capture_file="$STATE_DIR/mitmdump-$timestamp.flows"
+    diagnostic_file="$STATE_DIR/diagnostic-$timestamp.jsonl"
     install -o "$RUN_USER" -g "$run_group" -m 0640 /dev/null "$log_file"
     install -o "$RUN_USER" -g "$run_group" -m 0640 /dev/null "$capture_file"
+    install -o "$RUN_USER" -g "$run_group" -m 0640 /dev/null "$diagnostic_file"
 
     "$IP_BIN" netns exec "$NS" \
         "$SETPRIV_BIN" \
@@ -146,6 +154,8 @@ start_proxy() {
         --listen-port "$LISTEN_PORT" \
         --set confdir="$CONF_DIR" \
         --set block_global=false \
+        -s "$DIAGNOSTIC_ADDON" \
+        --set wp3_diagnostic_log="$diagnostic_file" \
         --save-stream-file "$capture_file" \
         >"$log_file" 2>&1 &
     pid=$!
@@ -158,6 +168,7 @@ start_proxy() {
         printf 'CONF_DIR=%q\n' "$CONF_DIR"
         printf 'LOG_FILE=%q\n' "$log_file"
         printf 'CAPTURE_FILE=%q\n' "$capture_file"
+        printf 'DIAGNOSTIC_LOG=%q\n' "$diagnostic_file"
     } >"$INFO_FILE"
     chown "$RUN_USER:$run_group" "$INFO_FILE"
 
@@ -179,6 +190,7 @@ start_proxy() {
             echo "  Listener:  $LISTEN_HOST:$LISTEN_PORT"
             echo "  Log:       $log_file"
             echo "  Capture:   $capture_file"
+            echo "  Diagnostic: $diagnostic_file"
             echo "  Redirect:  not configured"
             return
         fi

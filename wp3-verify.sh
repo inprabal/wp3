@@ -15,7 +15,7 @@ PROXY_MODE_HELPER="$ROOT/mitmproxy/wp3-mitmproxy-mode.sh"
 PROXY_CONTROL="$ROOT/mitmproxy/wp3-mitmproxy-control.sh"
 PROXY_FIREWALL="$ROOT/mitmproxy/wp3-mitmproxy-firewall.sh"
 PROXY_MARKER="$ROOT/mitmproxy/.state/mode-active"
-REPORT_DIR="$HOME/wifipumpkin3/reports"
+REPORT_DIR="$ROOT/reports"
 TIMESTAMP=$(date '+%Y%m%d-%H%M%S')
 
 mkdir -p "$REPORT_DIR"
