@@ -125,6 +125,66 @@ The applied chain must contain only:
 Its TCP/80 `PREROUTING` hook must appear immediately after `WP3_CAPTIVE`.
 Step 2 never creates a redirect to port `8081`.
 
+## Step 3: one-client transparent HTTP
+
+Step 3 requires one client that has completed captive-portal authorization.
+Replace `<client-ip>` with its address.
+
+Preview and install the INPUT guard:
+
+```bash
+sudo ./mitmproxy/wp3-mitmproxy-firewall.sh \
+  prepare-http <client-ip>
+
+sudo ./mitmproxy/wp3-mitmproxy-firewall.sh \
+  prepare-http <client-ip> --apply
+```
+
+Start the redirect-capable listener only after the guard is installed:
+
+```bash
+sudo env WP3_MITMPROXY_HOST=0.0.0.0 \
+  ./mitmproxy/wp3-mitmproxy-control.sh start
+```
+
+Preview and enable the selected-client redirect:
+
+```bash
+sudo ./mitmproxy/wp3-mitmproxy-firewall.sh \
+  enable-http <client-ip>
+
+sudo ./mitmproxy/wp3-mitmproxy-firewall.sh \
+  enable-http <client-ip> --apply
+```
+
+The enable operation requires:
+
+- matching authorization in `WP3_AUTH`;
+- matching captive bypass in `WP3_CAPTIVE`;
+- `WP3_MITM_INPUT` protection for the same client;
+- a listener on `0.0.0.0:8081`.
+
+Rollback order:
+
+```bash
+sudo ./mitmproxy/wp3-mitmproxy-firewall.sh \
+  disable-http <client-ip>
+
+sudo ./mitmproxy/wp3-mitmproxy-firewall.sh \
+  disable-http <client-ip> --apply
+
+sudo ./mitmproxy/wp3-mitmproxy-control.sh stop
+
+sudo ./mitmproxy/wp3-mitmproxy-firewall.sh \
+  unprepare-http <client-ip>
+
+sudo ./mitmproxy/wp3-mitmproxy-firewall.sh \
+  unprepare-http <client-ip> --apply
+```
+
+The redirect must be removed before stopping mitmproxy. INPUT protection must
+remain until the listener has stopped.
+
 ## Runtime files
 
 The ignored `mitmproxy/.state/` directory contains:
