@@ -3,35 +3,46 @@
 ## Purpose
 
 WP3 can block selected domains for one connected client after the captive
-portal starts. This is useful when an application ignores the configured HTTP
-proxy and opens direct connections to an external endpoint.
+portal starts. It covers both direct connections and, in managed mitmproxy
+mode, transparently redirected HTTP and HTTPS connections.
+
+See the traceable manual cases in
+[`TEST_SCENARIOS.md`](TEST_SCENARIOS.md#domain-block-scenarios).
 
 The implementation uses two standalone scripts:
 
 - [`wp3-block-domains.sh`](wp3-block-domains.sh) resolves the supplied domains
-  and blocks their current IPv4 addresses for one WP3 client.
+  and blocks their current IPv4 addresses for one WP3 client across forwarded
+  and transparently proxied traffic.
 - [`wp3-unblock-domains.sh`](wp3-unblock-domains.sh) removes the dedicated
-  firewall chain and all blocks created by the block script.
+  firewall and proxy-policy chains created by the block script.
 
 The scripts do not modify WP3 startup, shutdown, authorization, captive-portal,
-or Squid configuration.
+or mitmproxy process configuration.
 
 ## How it works
 
 Client traffic follows this path:
 
 ```text
-Wi-Fi client
-  -> wlan2 inside wp3-ns
-  -> WP3 firewall
-  -> host network
-  -> Squid or Internet
+Direct/non-proxied traffic:
+  Wi-Fi client -> wlan2 -> WP3_DOMAIN_BLOCK -> WP3_AUTH -> Internet
+
+Redirected HTTP/HTTPS in managed mitmproxy mode:
+  Wi-Fi client -> WP3_MITM -> REDIRECT 8081
+  -> WP3_MITM_INPUT -> WP3_MITM_POLICY
+  -> WP3_DOMAIN_BLOCK_PROXY -> mitmproxy or REJECT
 ```
 
-The block script creates a dedicated `WP3_DOMAIN_BLOCK` chain in the
-`wp3-ns` namespace and inserts its jump at the beginning of `FORWARD`. This
-causes the domain-address block to be evaluated before `WP3_AUTH` permits an
-authorized client to reach the Internet.
+The block script creates `WP3_DOMAIN_BLOCK` for forwarded traffic and
+`WP3_DOMAIN_BLOCK_PROXY` for redirected TCP/80 and TCP/443. The companion
+matches conntrack's original destination address and port before
+`WP3_MITM_INPUT` accepts traffic for mitmproxy.
+
+The FORWARD jump is evaluated before `WP3_AUTH`. If managed proxy mode is
+prepared, `WP3_MITM_POLICY` dispatches to the proxy companion before any
+client accept. If the policy is enabled while proxy mode is stopped, managed
+startup attaches the existing companion.
 
 The block applies to the specified client IP only. Other WP3 clients continue
 using the existing firewall policy.
@@ -43,6 +54,7 @@ using the existing firewall policy.
   `172.16.0.100-172.16.0.150`.
 - The host can resolve the requested domains using `getent ahostsv4`.
 - The scripts are run from the WP3 project directory with `sudo`.
+- Neither `WP3_AIRGAP` nor `WP3_AIRGAP_PROXY` is active.
 
 For captive-portal testing, allow the device to complete portal authorization
 before applying the domain block. Applying a broad network block before login
@@ -88,18 +100,24 @@ The script:
 1. Validates the client IPv4 address.
 2. Verifies that `wp3-ns` and its `FORWARD` chain exist.
 3. Resolves every supplied domain to its current IPv4 addresses.
-4. Creates or refreshes `WP3_DOMAIN_BLOCK`.
-5. Adds client-specific `REJECT` rules for the resolved addresses.
-6. Inserts one jump to the chain before the normal WP3 authorization policy.
-7. Displays the active rules and counters.
+4. Refuses to continue while airgap or its proxy companion is active.
+5. Creates or refreshes `WP3_DOMAIN_BLOCK` and
+   `WP3_DOMAIN_BLOCK_PROXY`.
+6. Adds client-specific forwarded rejects for the resolved addresses.
+7. Adds paired original-port-80 and original-port-443 proxy rejects for the
+   resolved addresses.
+8. Inserts one FORWARD jump before normal authorization.
+9. Attaches the proxy companion to `WP3_MITM_POLICY` when that dispatcher
+   exists.
+10. Displays both active chains and counters.
 
 If none of the domains resolves to an IPv4 address, the script exits without
 changing the existing firewall configuration.
 
 ## Running the block script multiple times
 
-Each run replaces the previous `WP3_DOMAIN_BLOCK` contents. Rules do not
-accumulate.
+Each run replaces the previous `WP3_DOMAIN_BLOCK` and
+`WP3_DOMAIN_BLOCK_PROXY` contents. Rules do not accumulate.
 
 For example, this command:
 
@@ -160,6 +178,21 @@ sudo ip netns exec wp3-ns iptables \
 
 The jump to `WP3_DOMAIN_BLOCK` should appear before the jump to `WP3_AUTH`.
 
+When managed mitmproxy mode is active, also inspect:
+
+```bash
+sudo ip netns exec wp3-ns iptables \
+  -L WP3_DOMAIN_BLOCK_PROXY \
+  -n -v --line-numbers
+
+sudo ip netns exec wp3-ns iptables \
+  -S WP3_MITM_POLICY
+```
+
+The proxy companion must contain paired original-port-80 and
+original-port-443 rejects for each resolved address. The dispatcher must jump
+to the companion before its final `RETURN`.
+
 ## Capture blocked connection attempts
 
 Capture HTTPS attempts and firewall rejection traffic for the client:
@@ -195,6 +228,10 @@ The script removes:
 - Every jump from `FORWARD` to `WP3_DOMAIN_BLOCK`
 - All rules in `WP3_DOMAIN_BLOCK`
 - The `WP3_DOMAIN_BLOCK` chain
+- Every dispatcher jump from `WP3_MITM_POLICY` to
+  `WP3_DOMAIN_BLOCK_PROXY`
+- All rules in `WP3_DOMAIN_BLOCK_PROXY`
+- The `WP3_DOMAIN_BLOCK_PROXY` chain
 
 It does not change `WP3_AUTH`, `WP3_CAPTIVE`, portal authorization, or other
 WP3 firewall infrastructure.
@@ -220,11 +257,23 @@ grep WP3_DOMAIN_BLOCK
 
 No output means the jump was removed.
 
+The proxy companion should also be absent:
+
+```bash
+sudo ip netns exec wp3-ns iptables \
+  -S WP3_DOMAIN_BLOCK_PROXY
+
+sudo ip netns exec wp3-ns iptables \
+  -S WP3_MITM_POLICY |
+grep WP3_DOMAIN_BLOCK_PROXY
+```
+
 ## Interaction with WP3 shutdown
 
 [`wp3-stop.sh`](wp3-stop.sh) stops application services but intentionally
 preserves the namespace, interfaces, routes, firewall, and authorization
-state. It does not automatically remove `WP3_DOMAIN_BLOCK`.
+state. Managed stop removes `WP3_MITM_POLICY`, but it does not automatically
+remove `WP3_DOMAIN_BLOCK` or `WP3_DOMAIN_BLOCK_PROXY`.
 
 Use this shutdown sequence:
 
@@ -264,7 +313,8 @@ controlled test environment.
 ### Hostname and URL are different
 
 The script blocks all traffic to the resolved destination addresses. It cannot
-block only one HTTPS URL path because the path is encrypted inside TLS.
+block only one HTTPS URL path. The firewall companion deliberately matches the
+original destination IP and port rather than decrypted URL content.
 
 ### Cached and existing connections
 

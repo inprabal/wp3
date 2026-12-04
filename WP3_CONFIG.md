@@ -276,6 +276,11 @@ It:
 - Inserts a client-specific ACCEPT rule into `WP3_AUTH`.
 - Inserts a client-specific `RETURN` rule at the start of `WP3_CAPTIVE` so
   authorized HTTP traffic is no longer redirected to the portal.
+- While managed mitmproxy mode is active, atomically enables client-specific
+  TCP/80 and TCP/443 redirects, matching original-port INPUT accepts, and
+  UDP/443 rejection for QUIC fallback.
+- Rolls back newly added authorization rules if composite proxy enablement
+  fails.
 
 It does not verify that the client currently holds that DHCP lease or that internet access is working. Its fixed insertion position also assumes the expected chain structure.
 
@@ -289,6 +294,34 @@ The installer is a dry run unless `--apply` is supplied. The installed helper
 is owned by `root:root` with mode `0755`; the sudoers file is owned by
 `root:root` with mode `0440`.
 
+### 5.6 Managed mitmproxy and optional test policies
+
+`mitmproxy/wp3-mitmproxy-firewall.sh` owns:
+
+- `WP3_MITM` TCP/80 and TCP/443 redirects;
+- `WP3_MITM_INPUT` original-destination policy dispatch, client accepts and
+  direct-port rejection;
+- `WP3_MITM_POLICY` dispatch to one active proxy policy;
+- `WP3_MITM_QUIC` per-client UDP/443 rejection before `WP3_AUTH`.
+
+`mitmproxy/wp3-mitmproxy-mode.sh` serializes managed startup, synchronization,
+rollback and stop. Active mode requires exact equality among authorized,
+HTTP, HTTPS and QUIC client sets.
+
+Optional policy ownership:
+
+- `wp3-enable-airgap.sh` owns `WP3_AIRGAP` and
+  `WP3_AIRGAP_PROXY`;
+- `wp3-block-domains.sh` owns `WP3_DOMAIN_BLOCK` and
+  `WP3_DOMAIN_BLOCK_PROXY`;
+- `wp3-enable-dns-outage.sh` owns `WP3_DNS_OUTAGE`.
+
+Airgap and domain blocking are mutually exclusive. Their proxy companions
+apply the same resolved-address policy to redirected HTTP and HTTPS by
+matching conntrack's original destination before proxy acceptance. DNS outage
+remains an INPUT/FORWARD policy; in managed mode its INPUT hook follows
+`WP3_MITM_INPUT`.
+
 ### Firewall ownership summary
 
 | Runtime configuration | Responsible helper |
@@ -299,6 +332,11 @@ is owned by `root:root` with mode `0755`; the sudoers file is owned by
 | Default-deny forwarding policy | wp3-internet-firewall.sh |
 | Individual client forwarding and captive bypass | wp3-authorize.sh |
 | Installed authorizer and sudoers rule | wp3-install-portal-authorizer.sh |
+| Managed HTTP/HTTPS redirects and proxy INPUT protection | mitmproxy/wp3-mitmproxy-firewall.sh |
+| Managed proxy process/rule lifecycle | mitmproxy/wp3-mitmproxy-mode.sh |
+| Forwarded and proxied airgap policy | wp3-enable-airgap.sh / wp3-disable-airgap.sh |
+| Forwarded and proxied domain block | wp3-block-domains.sh / wp3-unblock-domains.sh |
+| Client DNS outage policy | wp3-enable-dns-outage.sh / wp3-disable-dns-outage.sh |
 
 ## 6. Captive portal files and deployment
 
@@ -362,8 +400,11 @@ It:
 - Checks for `172.16.0.1/24` on `wlan2`.
 - Starts dnsmasq if necessary.
 - Applies the established INPUT rule.
-- Calls the four firewall helpers.
+- Calls the runtime firewall helpers.
+- Applies the empty `WP3_MITM` NAT base.
 - Starts the deployed Flask portal.
+- When invoked with `mitmproxy`, prepares protected proxy INPUT state, starts
+  mitmproxy, and synchronizes every authorized client for HTTP and HTTPS.
 - Prints firewall and process status.
 
 It does **not** directly modify `config.ini` or `/etc/wp3/dnsmasq.conf`.
@@ -390,6 +431,11 @@ It does call `wp3-internet-firewall.sh`, which resets the authorization chain. T
 | Portal access rule | wp3-portal-firewall.sh | Runtime rules | Verified |
 | Client forwarding policy | wp3-internet-firewall.sh | Runtime rules | Verified |
 | Client forwarding authorization and captive bypass | wp3-authorize.sh | Runtime rules | Verified |
+| Managed HTTP/HTTPS client interception | mitmproxy/wp3-mitmproxy-firewall.sh | Runtime rules | Verified |
+| Managed proxy lifecycle | mitmproxy/wp3-mitmproxy-mode.sh | Runtime process and rules | Verified |
+| Airgap forwarded/proxy policy | wp3-enable-airgap.sh / wp3-disable-airgap.sh | Runtime rules | Verified |
+| Domain forwarded/proxy policy | wp3-block-domains.sh / wp3-unblock-domains.sh | Runtime rules | Verified |
+| DNS outage INPUT/FORWARD policy | wp3-enable-dns-outage.sh / wp3-disable-dns-outage.sh | Runtime rules | Verified |
 | `/usr/local/sbin/wp3-authorize` | wp3-install-portal-authorizer.sh | Privileged helper installation | Verified |
 | `/etc/sudoers.d/wp3-authorize` | wp3-install-portal-authorizer.sh | Sudoers installation | Verified |
 | Portal application deployment | Candidate-to-live deployment procedure | File deployment | Verified workflow |
@@ -429,6 +475,9 @@ Inspect namespace firewall rules:
 sudo ip netns exec wp3-ns iptables -S INPUT
 sudo ip netns exec wp3-ns iptables -S FORWARD
 sudo ip netns exec wp3-ns iptables -S WP3_AUTH
+sudo ip netns exec wp3-ns iptables -S WP3_MITM_INPUT
+sudo ip netns exec wp3-ns iptables -S WP3_MITM_POLICY
+sudo ip netns exec wp3-ns iptables -S WP3_MITM_QUIC
 sudo ip netns exec wp3-ns iptables -t nat -S
 ```
 

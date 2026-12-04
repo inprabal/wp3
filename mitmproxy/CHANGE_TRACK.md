@@ -1938,4 +1938,1164 @@ Final Step 7 documentation sync:
     `d2b3c139a3c4d559b02c783eb216427f458b0fd49882e21b751077fd390eb9ea`
 - This audit entry is included in the final tracker re-sync.
 - Documentation sync did not alter service or firewall runtime state.
-WP3_AIRGAP
+
+## Step 8: isolated one-iPhone HTTPS pilot design
+
+**Status:** Local implementation and static validation complete; not deployed.
+No Raspberry Pi mutation has occurred.
+
+### Selected scope
+
+The operator selected:
+
+- one dedicated, already authorized iPhone;
+- manual transfer of the public mitmproxy CA certificate;
+- Safari HTTPS validation only;
+- no certificate-pinned application testing in this pilot.
+
+Normal managed startup and portal authorization remain HTTP-only. HTTPS is an
+explicit operator action after HTTP authorization succeeds. HTTPS pilot state
+is ephemeral and is not restored after managed restart.
+
+### Security boundaries
+
+1. At most one HTTPS pilot client may be active. Enabling another client must
+   fail without changing rules.
+2. The helper must require existing `WP3_AUTH` authorization and
+   `WP3_CAPTIVE` bypass for the selected client.
+3. The verified mitmproxy listener on `0.0.0.0:8081` must exist before a
+   TCP/443 redirect is added.
+4. Redirected original TCP/443 must traverse `WP3_MITM_POLICY` before its
+   per-client INPUT accept.
+5. Active airgap or domain-block companions must enforce original destination
+   TCP/443 as well as TCP/80 before HTTPS is enabled.
+6. The selected client's UDP/443 must be rejected before `WP3_AUTH` in an
+   owned FORWARD chain so QUIC cannot bypass TCP interception.
+7. Existing namespace and host IPv6 default-deny controls must be verified;
+   the pilot must not add an IPv6 route, redirect or allow rule.
+8. Direct connections from `wlan2` to local port `8081` remain rejected.
+9. Revoke, startup rollback and managed shutdown must remove all owned HTTPS
+   and QUIC rules before authorization or the proxy process is removed.
+10. No pinning bypass, TLS downgrade, CA private-key transfer or CA trust on a
+    non-test device is permitted.
+
+### Planned operator interface
+
+Extend `mitmproxy/wp3-mitmproxy-firewall.sh` with dry-run-by-default actions:
+
+```text
+enable-https <client-ip> [--apply]
+disable-https <client-ip> [--apply]
+disable-all-https [--apply]
+```
+
+`enable-https` will fail unless:
+
+- managed proxy mode is prepared and active;
+- the client is within the WP3 DHCP pool and is currently authorized;
+- no different HTTPS pilot client is active;
+- the proxy listener is ready;
+- TCP/443 policy dispatch and active policy companions are structurally
+  valid;
+- the owned QUIC chain can be installed before `WP3_AUTH`.
+
+The planned owned rules are:
+
+- a TCP/443 `PREROUTING` hook to `WP3_MITM`;
+- one selected-client TCP/443 redirect to port `8081`;
+- TCP/443 policy dispatch in `WP3_MITM_INPUT`;
+- one selected-client INPUT accept matching conntrack original port `443`;
+- `WP3_MITM_QUIC` in `FORWARD`, with one selected-client UDP/443 reject and a
+  final `RETURN`.
+
+The existing TCP/80 hook, redirects and accepts remain unchanged.
+
+`disable-https` removes the selected client's TCP/443 redirect, INPUT accept
+and UDP/443 reject. When no HTTPS client remains, it also removes the owned
+TCP/443 `PREROUTING` hook and `WP3_MITM_QUIC` FORWARD hook/chain. It leaves
+managed HTTP routing active.
+
+`disable-all-https` removes every recognized HTTPS pilot rule and is
+idempotent. It is required in:
+
+- `wp3-revoke.sh`, before normal authorization removal;
+- managed-mode startup rollback;
+- managed-mode shutdown, before mitmproxy stops;
+- orphan-state verification and recovery guidance.
+
+`sync-http` and `wp3-authorize.sh` must not enable HTTPS. A managed restart
+therefore returns to HTTP-only mode and requires a fresh explicit
+`enable-https` action.
+
+### Planned policy companion changes
+
+`WP3_AIRGAP_PROXY` will gain original-destination TCP/443 allow entries for
+each allowed address and a final original-port-443 reject.
+
+`WP3_DOMAIN_BLOCK_PROXY` will gain original-destination TCP/443 rejects for
+each blocked address.
+
+The policy scripts must continue to be valid when managed proxy mode is
+stopped. Managed startup must synchronize the companion into
+`WP3_MITM_POLICY`, while HTTPS remains disabled until explicitly selected.
+
+### CA handling plan
+
+1. Start managed HTTP mode once so mitmproxy creates or reuses its stable CA
+   under `mitmproxy/.state/conf/`.
+2. Verify the public CA certificate's subject, validity and SHA-256
+   fingerprint.
+3. Copy only the public certificate to the operator workstation and transfer
+   it manually to the dedicated iPhone.
+4. Never transfer `mitmproxy-ca.pem`, a PKCS#12 bundle or any file containing
+   the CA private key.
+5. On the iPhone, install the downloaded profile and explicitly enable full
+   trust under Certificate Trust Settings.
+6. Record the displayed certificate fingerprint used for the pilot.
+7. After HTTPS rollback, disable trust and remove the profile from the iPhone.
+8. Confirm direct HTTPS still works after profile removal.
+
+No certificate file will be exposed through the captive portal or a new web
+server for this pilot.
+
+### Planned implementation sequence
+
+Local implementation, with no Raspberry Pi mutation:
+
+1. Extend strict firewall parsing and validation for the optional TCP/443 and
+   UDP/443 structures.
+2. Add the three HTTPS actions and one-client invariant.
+3. Extend airgap and domain-block proxy companions to TCP/443.
+4. Add HTTPS cleanup to revoke, startup rollback and managed shutdown.
+5. Extend `wp3-verify.sh` with inactive-state orphan detection and active-pilot
+   structural checks.
+6. Update operator documentation.
+7. Run Bash syntax, existing local checks and focused rule-shape tests.
+
+Raspberry Pi deployment requires a separate approval:
+
+1. Capture a fresh stopped-state baseline.
+2. Back up every target file with one timestamp suffix.
+3. Deploy files only; do not start WP3 or change firewall rules.
+4. Verify modes, local/Pi hashes and remote Bash syntax.
+5. Confirm the stopped Step 2 runtime remains unchanged.
+
+Runtime mutation requires another separate approval:
+
+1. Start normal managed HTTP mode.
+2. Authorize only `172.16.0.124`.
+3. Confirm HTTP diagnostics and full verifier baseline.
+4. Generate/reuse and manually transfer only the public CA certificate.
+5. Install the profile and enable full trust on the dedicated iPhone.
+6. Preview `enable-https 172.16.0.124`.
+7. Apply the HTTPS pilot rules.
+8. Verify exact counters and structure before browsing.
+
+### Planned runtime validation
+
+1. Load a tagged non-pinned HTTPS URL in Safari and require:
+   - a successful trusted page load;
+   - a mitmdump TCP/443 flow for client `172.16.0.124`;
+   - one diagnostic record with scheme `https`, original destination port
+     `443`, expected hostname/path and no query value.
+2. Exercise a known HTTP/3-capable Safari destination and require:
+   - the selected-client UDP/443 reject counter to increase;
+   - the TCP/443 redirect counter to increase;
+   - the page to succeed through mitmproxy after TCP fallback.
+3. With airgap active, require an allowed HTTPS destination to reach
+   mitmproxy and a prohibited HTTPS destination to be rejected before proxy
+   acceptance.
+4. After airgap rollback, enable domain blocking and require blocked HTTPS to
+   be rejected before proxy acceptance while an unblocked HTTPS destination
+   still reaches mitmproxy.
+5. Verify the namespace has no usable client IPv6 egress and that host and
+   namespace IPv6 default-deny rules remain intact. An IPv6-literal Safari
+   attempt must fail without appearing in mitmproxy.
+6. Run the extended verifier and require zero failures.
+7. Apply `disable-https 172.16.0.124` and require:
+   - no TCP/443 redirect or INPUT accept;
+   - no selected-client UDP/443 reject;
+   - no orphan TCP/443 or QUIC hooks;
+   - direct Safari HTTPS recovery;
+   - HTTP proxy routing remains active.
+8. Disable CA trust and remove the CA profile from the iPhone, then confirm
+   direct HTTPS still succeeds.
+9. Revoke the client and confirm no HTTPS/QUIC rule survives.
+10. Run final integrated shutdown and require the stopped Step 2 base state.
+
+Safari is the only application-level TLS validation in this pilot. Pinned-app
+failure behavior remains a future, separately approved test; no pinning bypass
+will be attempted.
+
+### Rollback order
+
+1. Remove all HTTPS TCP/443 redirects.
+2. Remove all HTTPS INPUT accepts.
+3. Remove all selected-client UDP/443 rejects and the owned QUIC chain/hook.
+4. Verify no TCP/443 or UDP/443 pilot rule remains.
+5. Keep managed HTTP running if only the HTTPS pilot is being rolled back.
+6. For full shutdown, remove HTTP routing, stop mitmproxy and unprepare mode in
+   the existing safe order.
+7. Disable full trust and remove the CA profile from the iPhone.
+8. If deployment itself must be reverted, restore the timestamped script
+   backups only after runtime rules are clean, then re-run syntax and stopped
+   base-state verification.
+
+### Approval gates
+
+No Raspberry Pi action is authorized by this design entry.
+
+Local repository implementation was approved separately and is recorded
+below. Deployment and runtime testing remain separate mutation plans and each
+requires explicit operator approval.
+
+### Local implementation completed
+
+The approved local-only implementation changed:
+
+- `mitmproxy/wp3-mitmproxy-firewall.sh`
+  - added dry-run-by-default `enable-https`, `disable-https` and
+    `disable-all-https`;
+  - added one-client TCP/443 redirect and conntrack-original-port INPUT
+    acceptance;
+  - added a second policy dispatch for original TCP/443 before all client
+    accepts;
+  - added strict matching of the TCP/443 redirect, INPUT accept and UDP/443
+    reject to one authorized client;
+  - added `WP3_MITM_QUIC` ahead of `WP3_AUTH`;
+  - rejects pilot-client UDP/443 with `icmp-port-unreachable`;
+  - requires the managed-mode marker and ready listener before HTTPS enable;
+  - requires active airgap/domain proxy rules to have paired TCP/80 and
+    TCP/443 original-destination entries;
+  - removes optional HTTPS and QUIC infrastructure when no pilot remains;
+  - keeps `sync-http` HTTP-only.
+- `wp3-enable-airgap.sh`
+  - added TCP/443 twins for every allowed original destination and for the
+    final proxy reject.
+- `wp3-block-domains.sh`
+  - added TCP/443 twins for every blocked original destination.
+- `mitmproxy/wp3-mitmproxy-mode.sh`
+  - removes all HTTPS pilot state during startup rollback and before managed
+    stop removes HTTP routing or stops mitmproxy.
+- `wp3-revoke.sh`
+  - detects and removes client HTTPS/QUIC state before HTTP and authorization
+    removal.
+- `wp3-start.sh` and `wp3-stop.sh`
+  - recognize orphaned `WP3_MITM_QUIC` and TCP/443 hook state.
+- `wp3-verify.sh`
+  - reports inactive-mode QUIC chains and TCP/443 hooks as failures.
+- `mitmproxy/APPROACH.md` and `mitmproxy/README.md`
+  - document local implementation status, commands and trust boundaries.
+
+Local validation:
+
+- Bash syntax passed for all changed shell scripts.
+- Git whitespace validation passed.
+- Focused static rule-shape assertions passed for:
+  - HTTPS command registration;
+  - TCP/443 original-destination matching;
+  - owned QUIC chain registration;
+  - managed cleanup integration;
+  - airgap/domain TCP/443 twins;
+  - revoke cleanup;
+  - inactive-state verifier coverage.
+- ShellCheck was not available locally, so no ShellCheck result is claimed.
+
+No SSH connection, Raspberry Pi file deployment, firewall mutation, service
+start, CA transfer or client trust change occurred during local
+implementation.
+
+**Next gate:** Present the exact Raspberry Pi file-deployment plan and obtain
+separate approval before copying any file to the Pi.
+
+### Raspberry Pi file deployment completed
+
+The operator approved file deployment only. Service startup, firewall
+mutation, CA transfer and iPhone trust changes were not authorized.
+
+Pre-deployment evidence:
+
+- The operator captured the stopped-state baseline:
+  `/home/******/wifipumpkin3/baseline/current-20261203-232203`.
+- Automated remote baseline capture could not obtain sudo because the Pi has
+  no remote askpass helper. No authentication bypass was attempted.
+- The operator ran the baseline interactively and confirmed success.
+
+Deployment evidence:
+
+- Deployment suffix: `20261203-232255`.
+- Created timestamped `cp -p` backups for all 11 target files.
+- Staged the 11 files under private directory
+  `mitmproxy/.state/deploy-step8-20261203-232255`.
+- Local and staged SHA-256 hashes matched before replacement.
+- Installed documentation as mode `0644`.
+- Installed shell scripts as mode `0755`.
+- Remote Bash syntax validation passed for all deployed shell scripts.
+- Staged and installed files matched byte-for-byte.
+- Local and final Pi SHA-256 hashes matched for all 11 files.
+- Managed-mode marker, PID file and current-run metadata were absent.
+
+The operator completed the sudo-only stopped-state firewall check:
+
+- `WP3_MITM` contains only:
+  - `-N WP3_MITM`
+  - `-A WP3_MITM -j RETURN`
+- `WP3_MITM_INPUT` is absent.
+- `WP3_MITM_POLICY` is absent.
+- `WP3_MITM_QUIC` is absent.
+- The TCP/443 `PREROUTING` hook to `WP3_MITM` is absent.
+- Port `8081` has no listener.
+
+An initially supplied nested-quote verification command failed in the shell
+parser and performed no check or mutation. It was replaced with four simple,
+read-only commands whose output established the state above.
+
+**Step 8 deployment result:** Passed. Files are deployed while the Raspberry
+Pi remains in the stopped Step 2 base state. Timestamped backups remain
+available. No runtime HTTPS rule has been enabled.
+
+**Next gate:** Present the runtime mutation and rollback commands and obtain
+separate approval before starting WP3 or mitmproxy, transferring the public CA
+certificate, trusting it on the iPhone or enabling any HTTPS/QUIC rule.
+
+### Runtime preparation Stage A completed
+
+The operator separately approved HTTP-only runtime preparation. This approval
+did not include CA transfer/trust or HTTPS/QUIC rule enablement.
+
+Runtime preparation evidence:
+
+- `wp3-start.sh mitmproxy` completed successfully.
+- WP3 reported managed `mitmproxy` mode.
+- Host isolation infrastructure was not modified.
+- Dedicated iPhone `172.16.0.124` completed captive-portal authorization.
+- HTTP browsing succeeded.
+- Current managed-run files:
+  - mitmdump log: `mitmdump-20261203-232927.log`;
+  - flow capture: `mitmdump-20261203-232927.flows`;
+  - diagnostic log: `diagnostic-20261203-232927.jsonl`.
+
+Public CA metadata inspection:
+
+- Inspected only `mitmproxy-ca-cert.pem`; no private-key file was read or
+  copied.
+- File mode: `0644`; owner/group: runtime user/group; size: 1,172 bytes.
+- Subject and issuer: `CN=mitmproxy, O=mitmproxy`.
+- Valid from `Nov 30 22:56:45 2026 GMT`.
+- Valid until `Nov 27 22:56:45 2036 GMT`.
+- SHA-256 fingerprint:
+  `63:B7:AD:EC:20:0B:4C:1F:50:89:04:29:AC:C3:D8:A9:6B:6B:4A:81:CD:6A:6B:C5:F8:7A:32:2A:4A:ED:59:CD`.
+
+HTTP-only verification:
+
+- Verifier report:
+  `/home/******/wifipumpkin3/reports/wp3-verify-20261203-233204.txt`.
+- `PASS: 17`, `WARN: 0`, `FAIL: 0`.
+- `WP3_MITM` contains only the authorized client's TCP/80 redirect and final
+  `RETURN`.
+- `WP3_MITM_INPUT` contains:
+  1. TCP/80 original-destination policy dispatch;
+  2. TCP/443 original-destination policy dispatch;
+  3. the authorized client's TCP/80 accept;
+  4. direct port `8081` rejection;
+  5. final `RETURN`.
+- No client TCP/443 INPUT accept exists.
+- No TCP/443 `PREROUTING` hook or redirect exists.
+- `WP3_MITM_QUIC` is absent.
+
+**Stage A result:** Passed. Managed HTTP remains active for client
+`172.16.0.124`; HTTPS remains disabled.
+
+**Next gate:** Obtain separate approval to copy only the public CA certificate
+to the operator workstation for manual transfer to the dedicated iPhone.
+Installing/enabling trust on the iPhone and enabling HTTPS rules remain
+separate actions.
+
+### Public CA copy completed
+
+The operator separately approved copying only the public CA certificate to the
+operator workstation.
+
+Pre-copy verification:
+
+- Source: `mitmproxy/.state/conf/mitmproxy-ca-cert.cer`.
+- The source is a PEM X.509 public certificate.
+- Subject: `CN=mitmproxy, O=mitmproxy`.
+- Source X.509 SHA-256 fingerprint matched the previously inspected public
+  PEM:
+  `63:B7:AD:EC:20:0B:4C:1F:50:89:04:29:AC:C3:D8:A9:6B:6B:4A:81:CD:6A:6B:C5:F8:7A:32:2A:4A:ED:59:CD`.
+
+Copy evidence:
+
+- Copied only `mitmproxy-ca-cert.cer`.
+- Destination:
+  `/Users/prabalbiswas/.copilot/session-state/52a6c22f-3585-4538-b0b3-b3e2870e84ca/files/mitmproxy-ca-cert.cer`.
+- Destination mode: `0644`.
+- Destination size: 1,172 bytes.
+- Source and destination file SHA-256 matched:
+  `ac7d9a5c70aee3992a84cb5588e4142ebede290e6aa79cbc168b6f689ac844c0`.
+- Destination X.509 metadata and fingerprint matched the source.
+- No `mitmproxy-ca.pem`, private key or PKCS#12 file was read or copied.
+- The verified public certificate was registered as a session artifact.
+
+Managed HTTP remains active. No CA profile has been installed or trusted on the
+iPhone, and no HTTPS or QUIC firewall rule has been enabled.
+
+**Next gate:** Obtain explicit approval for the operator to manually transfer,
+install and fully trust this public CA profile on the dedicated iPhone. HTTPS
+routing remains a later, separate approval.
+
+### Trusted Safari HTTPS pilot enabled and validated
+
+The operator separately approved:
+
+1. manual installation and full trust of the verified public CA on the
+   dedicated test iPhone;
+2. an HTTPS enable dry-run;
+3. the exact one-client HTTPS/QUIC firewall mutation for `172.16.0.124`.
+
+CA trust:
+
+- The operator transferred `mitmproxy-ca-cert.cer` to the dedicated iPhone.
+- The CA profile was installed.
+- Full trust was enabled for `CN=mitmproxy, O=mitmproxy`.
+- No other client was authorized for CA trust.
+
+Firewall dry-run:
+
+- `enable-https 172.16.0.124` passed.
+- It planned only:
+  - selected-client TCP/443 redirect to `8081`;
+  - original-destination policy before acceptance;
+  - selected-client UDP/443 rejection before `WP3_AUTH`.
+- The dry-run changed no rules.
+
+Applied firewall structure:
+
+- `enable-https 172.16.0.124 --apply` completed.
+- `verify-mode` passed.
+- NAT `PREROUTING` order is:
+  1. `wlan2` TCP/80 to `WP3_CAPTIVE`;
+  2. `wlan2` TCP/80 to `WP3_MITM`;
+  3. `wlan2` TCP/443 to `WP3_MITM`.
+- `WP3_MITM` contains:
+  - selected-client TCP/443 redirect to `8081`;
+  - selected-client TCP/80 redirect to `8081`;
+  - final `RETURN`.
+- `WP3_MITM_INPUT` contains both policy dispatches before both selected-client
+  accepts, followed by direct-port rejection and final `RETURN`.
+- `WP3_MITM_QUIC` contains:
+  - selected-client UDP/443 reject with `icmp-port-unreachable`;
+  - final `RETURN`.
+- The QUIC hook is FORWARD line 2, before `WP3_AUTH` at line 3.
+
+Live Safari HTTPS validation:
+
+- Safari loaded
+  `https://www.example.net/wp3-https-2340?token=must-not-appear`.
+- The page loaded without a certificate warning.
+- Normal mitmdump logging recorded an HTTP/2 HTTPS request.
+- Exactly one diagnostic response record matched:
+  - client `172.16.0.124`;
+  - host `www.example.net`;
+  - scheme `https`;
+  - path `/wp3-https-2340`;
+  - original destination `104.20.21.8:443`;
+  - status `404`;
+  - duration `24.302` milliseconds.
+- The query value `must-not-appear` was absent from every diagnostic record.
+- The full flow capture remained non-empty at 4,489,890 bytes.
+
+Post-enable verification and counters:
+
+- Verifier report:
+  `/home/******/wifipumpkin3/reports/wp3-verify-20261203-235322.txt`.
+- `PASS: 17`, `WARN: 0`, `FAIL: 0`.
+- Selected-client TCP/443 redirect: 243 packets / 15,552 bytes.
+- Original-port-443 policy and accept: 3,221 packets / 377 KiB.
+- Selected-client UDP/443 reject: 306 packets / 404 KiB.
+- Safari succeeded while UDP/443 was rejected, proving QUIC-to-TCP fallback.
+
+IPv6 non-bypass:
+
+- `wlan2` has only a link-local IPv6 address.
+- The namespace has no IPv6 default route.
+- Namespace IPv6 INPUT, FORWARD and OUTPUT policies are `DROP`.
+- Existing veth IPv6 drop rules remain present.
+- Safari attempt to
+  `https://[2606:4700:4700::1111]/wp3-ipv6-2355` failed with the iPhone
+  reporting no Internet connection.
+- The IPv6 marker was absent from both mitmdump and diagnostic logs.
+
+**Base HTTPS pilot result:** Passed. HTTPS interception is active only for
+authorized client `172.16.0.124`; QUIC and IPv6 do not bypass it.
+
+**Next gate:** Obtain separate approval for an airgap-over-HTTPS regression.
+The rollback is `wp3-disable-airgap.sh`; HTTPS pilot routing remains active.
+
+### Airgap-over-HTTPS regression completed
+
+The operator separately approved temporary airgap enablement, allowed/blocked
+HTTPS tests, rollback and recovery verification.
+
+Airgap enablement:
+
+- Client: `172.16.0.124`.
+- Allowed domain: `www.example.net`.
+- Resolved allowed addresses:
+  - `104.20.21.8`;
+  - `172.66.175.59`.
+- `WP3_AIRGAP_PROXY` contained paired TCP/80 and TCP/443 original-destination
+  returns for both addresses.
+- It contained paired final original-port-80 and original-port-443 rejects.
+- `WP3_MITM_POLICY` dispatched first to `WP3_AIRGAP_PROXY`, then returned.
+- Managed firewall verification passed.
+
+Airgap behavior:
+
+- Allowed URL:
+  `https://www.example.net/wp3-airgap-allowed-0001`.
+- Safari loaded it without a certificate warning.
+- Exactly one diagnostic record showed:
+  - host `www.example.net`;
+  - scheme `https`;
+  - original destination `104.20.21.8:443`;
+  - status `404`.
+- Prohibited URL:
+  `https://www.example.org/wp3-airgap-blocked-0001`.
+- Safari reported that the server stopped responding.
+- The prohibited marker was absent from both mitmdump and diagnostic logs,
+  proving rejection before proxy acceptance.
+
+Airgap rollback:
+
+- `wp3-disable-airgap.sh` completed.
+- `WP3_AIRGAP` and `WP3_AIRGAP_PROXY` are absent.
+- `WP3_MITM_POLICY` returned to `RETURN` only.
+- Managed firewall verification passed.
+
+Recovery investigation:
+
+- Immediate `example.org` displays were not fresh network evidence; tagged
+  markers were absent from both proxy logs.
+- After Wi-Fi reconnect, HTTPS initially timed out while HTTP and portal
+  access remained healthy.
+- Verifier remained `PASS: 17`, `WARN: 0`, `FAIL: 0`.
+- Authorization, captive bypass and managed firewall verification remained
+  correct.
+- Mitmdump showed iOS rejecting generated certificates and repeated
+  `mask-h2.icloud.com` failures.
+- The iPhone's per-network “Limit IP Address Tracking” setting had become
+  enabled. Disabling it restored HTTPS.
+- A new, uncached recovery URL was used:
+  `https://www.iana.org/wp3-airgap-recovery-0008?nonce=0008`.
+- Safari loaded it without a certificate warning.
+- Mitmdump recorded the HTTP/2 HTTPS request.
+- Exactly one diagnostic record showed:
+  - host `www.iana.org`;
+  - path `/wp3-airgap-recovery-0008`;
+  - original destination `104.18.24.232:443`;
+  - status `404`;
+  - query omitted.
+
+**Airgap HTTPS result:** Passed. Allowed HTTPS reaches mitmproxy, prohibited
+HTTPS is rejected before mitmproxy, and rollback restores uncached HTTPS
+access. “Limit IP Address Tracking” must remain off for repeatable iPhone
+testing.
+
+**Next gate:** Obtain separate approval for a domain-block-over-HTTPS
+regression. Rollback is `wp3-unblock-domains.sh`; HTTPS pilot routing remains
+active.
+
+### Domain-block-over-HTTPS regression completed
+
+The operator separately approved temporary domain blocking, blocked/allowed
+HTTPS tests, rollback and recovery verification.
+
+The first command attempt ran from the wrong directory:
+
+- `wp3-block-domains.sh` and the firewall helper were not found.
+- `WP3_MITM_POLICY` remained `RETURN` only.
+- No mutation occurred from that failed attempt.
+- The retry used absolute paths.
+
+Domain-block enablement:
+
+- Client: `172.16.0.124`.
+- Blocked domain: `www.example.org`.
+- Resolved blocked addresses:
+  - `104.20.26.136`;
+  - `172.66.157.237`.
+- `WP3_DOMAIN_BLOCK_PROXY` contained paired TCP/80 and TCP/443
+  original-destination rejects for both addresses.
+- `WP3_MITM_POLICY` dispatched first to `WP3_DOMAIN_BLOCK_PROXY`, then
+  returned.
+- Managed firewall verification passed.
+
+Domain-block behavior:
+
+- Blocked URL: `https://www.example.org/b9`.
+- Safari failed as expected.
+- The blocked path was absent from both mitmdump and diagnostic logs.
+- Allowed URL: `https://www.iana.org/a9`.
+- Safari loaded it without a certificate warning.
+- Exactly one diagnostic record showed:
+  - host `www.iana.org`;
+  - path `/a9`;
+  - original destination `104.18.24.232:443`;
+  - status `404`.
+
+Domain-block rollback:
+
+- `wp3-unblock-domains.sh` completed.
+- `WP3_DOMAIN_BLOCK` and `WP3_DOMAIN_BLOCK_PROXY` are absent.
+- `WP3_MITM_POLICY` returned to `RETURN` only.
+- Managed firewall verification passed.
+- Recovery URL: `https://www.example.org/r9`.
+- Safari loaded it without a certificate warning.
+- Exactly one diagnostic record showed:
+  - host `www.example.org`;
+  - path `/r9`;
+  - original destination `172.66.157.237:443`;
+  - status `404`.
+
+**Domain-block HTTPS result:** Passed. Blocked HTTPS is rejected before
+mitmproxy, unrelated HTTPS remains intercepted, and unblock restores the
+blocked domain.
+
+**Next gate:** Obtain separate approval to disable the one-client HTTPS pilot.
+This removes TCP/443 redirect/accept and UDP/443 rejection while leaving
+managed HTTP active.
+
+### HTTPS pilot firewall rollback completed
+
+The operator separately approved HTTPS/QUIC rule removal and direct-HTTPS
+recovery validation.
+
+Firewall rollback:
+
+- `disable-https 172.16.0.124 --apply` completed.
+- Managed firewall verification passed.
+- `WP3_MITM` retained only the selected-client TCP/80 redirect and final
+  `RETURN`.
+- The selected-client original-port-443 INPUT accept was removed.
+- The TCP/443 `PREROUTING` hook was removed.
+- `WP3_MITM_QUIC` was removed.
+- Managed HTTP remained active.
+
+Direct HTTPS recovery:
+
+- Safari loaded `https://www.iana.org/d10`.
+- The `/d10` marker was absent from both mitmdump and diagnostic logs,
+  confirming that HTTPS no longer traversed mitmproxy.
+
+### CA rollback exception
+
+The operator approved disabling full trust and removing the iPhone profile,
+but then explicitly chose not to remove it.
+
+Final client trust state:
+
+- The mitmproxy profile remains installed.
+- Full trust remains enabled.
+- Direct HTTPS remains functional because TCP/443 proxy routing is disabled.
+- The verified public certificate artifact remains on the operator
+  workstation.
+
+This is an intentional rollback exception. The dedicated iPhone will continue
+to trust certificates issued by this mitmproxy CA until the operator disables
+full trust or removes the profile. No non-test device should install or trust
+this CA.
+
+**Next gate:** Obtain separate approval to revoke client `172.16.0.124` and
+run integrated `wp3-stop.sh`. Final stopped-state checks must confirm no HTTP,
+HTTPS, QUIC or policy runtime state remains.
+
+### Final revocation and integrated shutdown completed
+
+The operator separately approved client revocation and integrated shutdown.
+
+- `wp3-revoke.sh 172.16.0.124` completed successfully.
+- `wp3-stop.sh` completed successfully.
+- Before-stop baseline:
+  `/home/******/wifipumpkin3/baseline/current-20261204-091632`.
+- After-stop baseline:
+  `/home/******/wifipumpkin3/baseline/current-20261204-091653`.
+
+Final stopped-state verification:
+
+- Managed-mode marker is absent.
+- Mitmdump PID file is absent.
+- Current-run metadata is absent.
+- Port `8081` has no listener.
+- `WP3_MITM_INPUT` is absent.
+- `WP3_MITM_POLICY` is absent.
+- `WP3_MITM_QUIC` is absent.
+- `WP3_AIRGAP` and `WP3_AIRGAP_PROXY` are absent.
+- `WP3_DOMAIN_BLOCK` and `WP3_DOMAIN_BLOCK_PROXY` are absent.
+- `WP3_MITM` contains only `RETURN`.
+- Client `172.16.0.124` authorization is absent.
+- Client `172.16.0.124` captive bypass is absent.
+- `wlan2` remains inside `wp3-ns`, `NO-CARRIER`, operationally down.
+- Network isolation infrastructure remains preserved.
+
+**Step 8 result:** Complete with one explicit client-trust exception.
+
+- One-client Safari HTTPS interception passed.
+- Diagnostic privacy and full flow capture passed.
+- QUIC-to-TCP fallback and IPv6 non-bypass passed.
+- Airgap and domain-block original-destination enforcement passed for
+  redirected HTTPS.
+- HTTPS-only rollback restored direct HTTPS.
+- Revocation and integrated shutdown restored the stopped Step 2 base state.
+- Certificate-pinned application testing and pinning bypass remain deferred.
+- The dedicated iPhone still has the mitmproxy profile installed with full
+  trust enabled by explicit operator choice. This trust must be disabled or
+  the profile removed when the operator is ready to close that exception.
+
+Final documentation sync:
+
+- The first post-shutdown SSH sync attempt timed out before deployment.
+- Read-only hash comparison proved all three Pi documents still had their
+  previous hashes, so no partial sync was assumed.
+- Connectivity recovered without modifying runtime state.
+- Backed up `APPROACH.md`, `README.md` and `CHANGE_TRACK.md` with suffix
+  `20261204-092209`.
+- Staged documentation hashes matched local files.
+- Installed documentation as mode `0644`.
+- Final local/Pi SHA-256 matched:
+  - `APPROACH.md`:
+    `27f4bc9f1263c4b23075ba418997c5944f1d3e79a1a342b00652800fe10ab514`;
+  - `README.md`:
+    `6bcf70dd31c4d60ad2b371faca84bd320b265f58d2f045cb5bf36a85caa392b1`;
+  - `CHANGE_TRACK.md` before this final audit entry:
+    `a72138919d1d83ec53db92575e62182ceade252c1cb64b01869f1e4e0fa8acb7`.
+- The private final-document staging directory was removed.
+
+## Step 9: automatic multi-client HTTP and HTTPS
+
+**Status:** Local implementation and validation complete. No Step 9 Raspberry
+Pi mutation has occurred.
+
+### Selected behavior
+
+The operator selected:
+
+- `wp3-start.sh mitmproxy` prepares both HTTP and HTTPS interception;
+- every device receives both redirects automatically after successful captive
+  portal authorization;
+- unauthorized devices remain captive and are not HTTPS-intercepted;
+- the same public WP3 mitmproxy CA is installed and fully trusted manually on
+  every test phone;
+- airgap and domain-block controls remain limited to one selected client at a
+  time.
+
+Any authorized phone that does not trust the WP3 CA will have working HTTP but
+will reject intercepted HTTPS certificates. Automatic interception therefore
+requires CA provisioning to be an operator prerequisite for every test phone.
+
+### Planned firewall model
+
+Replace the one-client HTTPS invariant with a set-based multi-client invariant.
+For every HTTPS-enabled authorized client, the following three rules must
+exist for the same address:
+
+1. TCP/443 redirect in `WP3_MITM`;
+2. conntrack-original-port-443 accept in `WP3_MITM_INPUT`;
+3. UDP/443 reject in `WP3_MITM_QUIC`.
+
+The set of client addresses in all three rule groups must be identical. Every
+address must also have matching `WP3_AUTH` authorization and
+`WP3_CAPTIVE` bypass.
+
+Shared infrastructure remains singular:
+
+- one TCP/443 `PREROUTING` hook to `WP3_MITM`;
+- one `WP3_MITM_QUIC` chain;
+- one FORWARD hook to `WP3_MITM_QUIC` before `WP3_AUTH`;
+- one final `RETURN` in `WP3_MITM_QUIC`.
+
+The shared TCP/443 and QUIC infrastructure is created when the first client is
+enabled and removed after the final client is disabled.
+
+### Planned operator and lifecycle actions
+
+Add composite dry-run-by-default firewall actions:
+
+```text
+enable-client <client-ip> [--apply]
+disable-client <client-ip> [--apply]
+sync-clients [--apply]
+disable-all-clients [--apply]
+```
+
+`enable-client`:
+
+1. validates authorization, captive bypass, listener readiness and policy
+   structure;
+2. enables HTTP;
+3. enables HTTPS and UDP/443 rejection;
+4. verifies both protocols;
+5. removes any rules added by this invocation if either protocol fails.
+
+`disable-client` removes HTTPS/QUIC state first, then HTTP state.
+
+`sync-clients`:
+
+1. removes proxy rules for clients no longer authorized;
+2. enables HTTP and HTTPS for every currently authorized client;
+3. verifies exact equality among authorized, HTTP redirect/accept and HTTPS
+   redirect/accept/QUIC client sets;
+4. fails and reports the inconsistent client if synchronization cannot
+   complete.
+
+`disable-all-clients` removes HTTPS/QUIC state first, then every HTTP client
+rule.
+
+Existing protocol-specific actions remain available for diagnostics and
+targeted recovery.
+
+### Planned integration changes
+
+- `wp3-authorize.sh`
+  - after normal authorization, call `enable-client`;
+  - if either HTTP or HTTPS setup fails, remove all proxy rules added for the
+    client and roll back its authorization/captive bypass.
+- `wp3-revoke.sh`
+  - use `disable-client` before removing authorization.
+- `mitmproxy/wp3-mitmproxy-mode.sh`
+  - call `sync-clients` during managed startup;
+  - call `disable-all-clients` during startup rollback and stop.
+- `wp3-start.sh`
+  - retain the same `mitmproxy` argument;
+  - report that authorized clients receive HTTP+HTTPS interception.
+- `wp3-verify.sh`
+  - verify multi-client set equality and shared hook ordering through the
+    firewall helper;
+  - retain inactive-state orphan checks.
+
+### Policy behavior
+
+Airgap and domain blocking remain mutually exclusive and target one selected
+client at a time.
+
+For that selected client:
+
+- forwarded HTTP and HTTPS remain governed by the existing policy chain;
+- redirected HTTP and HTTPS continue through the paired original-destination
+  proxy companion before acceptance;
+- all other authorized clients remain intercepted but are not subject to the
+  selected client's airgap/domain policy.
+
+### Failure and rollback behavior
+
+- A missing or untrusted client CA is a client provisioning failure, not a
+  reason to bypass HTTPS interception silently.
+- Authorization must not report success if automatic proxy rule setup fails.
+- Managed startup must fail explicitly if an existing authorized client
+  cannot receive a consistent HTTP+HTTPS rule set.
+- Startup rollback removes all client HTTPS/QUIC rules before HTTP rules,
+  stops mitmproxy and unprepares mode.
+- Integrated stop removes all client rules before stopping mitmproxy.
+- Portal-only startup continues to reject orphaned proxy state.
+
+### Planned validation
+
+Local validation:
+
+1. Bash syntax and Git whitespace.
+2. Focused rule-shape assertions.
+3. Multi-client set comparison tests for:
+   - zero clients;
+   - one client;
+   - two authorized clients;
+   - mismatched redirect/accept/QUIC sets;
+   - revoke one of two clients;
+   - remove final client and shared hooks.
+
+Raspberry Pi deployment requires separate approval and will occur while WP3 is
+stopped.
+
+Runtime validation requires another separate approval:
+
+1. start `wp3-start.sh mitmproxy`;
+2. authorize a first CA-provisioned phone and verify automatic HTTP+HTTPS;
+3. authorize a second CA-provisioned phone and verify automatic HTTP+HTTPS;
+4. confirm unauthorized devices remain captive;
+5. apply one selected-client policy and prove the second client is unaffected;
+6. revoke one phone and prove the other remains intercepted;
+7. revoke the final phone and verify shared HTTPS/QUIC hooks are removed;
+8. perform integrated shutdown and verify the stopped Step 2 base state.
+
+### Approval gates
+
+No Raspberry Pi action is authorized by this design.
+
+The next approval covers local repository implementation only. File
+deployment and runtime testing each require separate explicit approval.
+
+### Local implementation completed
+
+The approved local Step 9 implementation is complete. No Raspberry Pi command,
+file deployment or runtime mutation was performed.
+
+Implemented changes:
+
+- `mitmproxy/wp3-mitmproxy-firewall.sh`
+  - replaced the one-client HTTPS restriction with exact multi-client set
+    validation;
+  - rejects duplicate rules even when unique client-address sets match;
+  - creates shared TCP/443 and QUIC infrastructure for the first client and
+    removes it after the final client;
+  - added dry-run-by-default `enable-client`, `disable-client`,
+    `sync-clients` and `disable-all-clients` actions;
+  - keeps protocol-specific actions for diagnostics and recovery;
+  - verifies equality among authorized, HTTP redirect/accept, HTTPS
+    redirect/accept and QUIC-reject client sets.
+- `wp3-authorize.sh`
+  - atomically enables HTTP and HTTPS while managed mode is active;
+  - rolls back newly added authorization state when proxy enablement fails;
+  - preserves portal-only authorization messaging and behavior.
+- `wp3-revoke.sh`
+  - uses composite client disable before authorization removal.
+- `mitmproxy/wp3-mitmproxy-mode.sh`
+  - synchronizes both protocols at startup;
+  - removes all HTTPS/QUIC state before HTTP during rollback and stop.
+- `wp3-start.sh`
+  - reports protected per-client HTTP+HTTPS managed mode.
+- `mitmproxy/README.md` and `mitmproxy/APPROACH.md`
+  - document automatic authorized-client interception, manual per-phone CA
+    trust, one-selected-client policy scope and lifecycle recovery actions.
+
+Local validation:
+
+- Bash syntax passed for every `mitmproxy/*.sh` and `wp3-*.sh` script.
+- `git diff --check` passed.
+- ShellCheck was not installed and therefore was not run.
+- Focused synthetic assertions passed for:
+  - zero HTTPS clients;
+  - one HTTPS client;
+  - two HTTPS clients;
+  - mismatched redirect/accept/QUIC sets;
+  - duplicate HTTPS rules;
+  - removal of one of two clients while retaining shared hooks;
+  - removal of the final client and shared TCP/443/QUIC infrastructure;
+  - exact authorized/HTTP/HTTPS/QUIC active-mode set equality;
+  - equal duplicate rules across every active-mode rule group;
+  - authorization, revocation, startup, rollback and stop composite-action
+    integration;
+  - HTTP-before-HTTPS enable ordering and HTTPS-before-HTTP removal ordering.
+
+**Local Step 9 result:** Passed.
+
+**Next gate:** Obtain separate approval before deploying Step 9 files to the
+Raspberry Pi. Runtime multi-phone validation remains a later, separately
+approved gate.
+
+### Step 9 deployment and one-phone runtime validation
+
+The operator approved Step 9 deployment and phone validation.
+
+Pre-deployment evidence:
+
+- stopped-state check reported the managed mode marker and PID file absent;
+- read-only baseline:
+  `/home/******/wifipumpkin3/baseline/current-20261204-102522`;
+- staged files matched the locally validated SHA-256 hashes;
+- previous targets were preserved under:
+  `/home/******/wifipumpkin3/.step9-backup-20261204-102522`.
+
+Deployment:
+
+- installed and Pi-side syntax-checked:
+  - `mitmproxy/wp3-mitmproxy-firewall.sh`;
+  - `mitmproxy/wp3-mitmproxy-mode.sh`;
+  - `wp3-authorize.sh`;
+  - `wp3-revoke.sh`;
+  - `wp3-start.sh`;
+  - `mitmproxy/README.md`;
+  - `mitmproxy/APPROACH.md`;
+  - `mitmproxy/CHANGE_TRACK.md`;
+- refreshed `/usr/local/sbin/wp3-authorize`;
+- installed authorizer SHA-256:
+  `6b3117e1e7fcd024a5a83f2210a5438894f668429b94676f57415d50cec177b9`;
+- managed zero-client startup passed;
+- startup baselines:
+  - before the first start:
+    `/home/******/wifipumpkin3/baseline/current-20261204-102722`;
+  - after the first start:
+    `/home/******/wifipumpkin3/baseline/current-20261204-102754`.
+
+The first portal authorization exposed one tightly coupled Step 9 defect. The
+portal retained a five-second subprocess deadline while composite HTTP+HTTPS
+authorization took 6.08 seconds. The portal returned HTTP 500 even though the
+root helper continued and completed authorization.
+
+Focused correction:
+
+- added `AUTH_TIMEOUT_SECONDS = 30` in `wp3-portal.py`;
+- retained explicit failure reporting and the existing subprocess exception
+  path;
+- local Python syntax and Git whitespace checks passed;
+- deployed `wp3-portal.py` SHA-256:
+  `2c9b3bab9636d91aa1706458f9f042fe7644af0e4b257c2c751e04327c17725c`;
+- performed integrated stop/start so the portal loaded the corrected code;
+- after-restart baseline:
+  `/home/******/wifipumpkin3/baseline/current-20261204-105324`.
+
+One-phone runtime evidence for `172.16.0.124`:
+
+- captive-portal authorization returned its success page;
+- automatic composite authorization enabled HTTP and HTTPS;
+- Safari and other device HTTPS traffic loaded with the mitmproxy-generated
+  certificate rooted in the trusted WP3 mitmproxy CA;
+- the current diagnostic log contained 22 HTTP and 204 HTTPS records;
+- HTTP evidence included original destination port 80;
+- HTTPS evidence included original destination port 443;
+- diagnostic query-value check passed: `must-not-appear` was absent;
+- flow capture was non-empty;
+- `wp3-verify.sh` passed:
+  - PASS: 17;
+  - WARN: 0;
+  - FAIL: 0;
+  - report:
+    `/home/******/wifipumpkin3/reports/wp3-verify-20261204-110344.txt`.
+
+Firewall evidence:
+
+- `WP3_MITM` contains one TCP/443 redirect and one TCP/80 redirect for
+  `172.16.0.124`, followed by `RETURN`;
+- `WP3_MITM_INPUT` contains paired original-port-80 and original-port-443
+  policy dispatch, paired client accepts, direct-port rejection and final
+  `RETURN`;
+- `WP3_MITM_QUIC` contains one client UDP/443 rejection and final `RETURN`;
+- NAT PREROUTING ordering is:
+  1. `WP3_CAPTIVE` TCP/80;
+  2. `WP3_MITM` TCP/80;
+  3. `WP3_MITM` TCP/443;
+- FORWARD evaluates `WP3_MITM_QUIC` before `WP3_AUTH`.
+
+**One-phone Step 9 result:** Passed after the portal timeout correction.
+
+Multi-phone simultaneous set equality and one-selected-client policy isolation
+remain untested at runtime because only one phone participated in this
+validation.
+
+### Step 9 authorization latency optimization
+
+The operator reported that portal authorization felt slow. Measurement showed:
+
+- original composite authorization: 6.08 seconds;
+- portal timeout before the focused fix: 5 seconds;
+- corrected portal timeout ceiling: 30 seconds.
+
+The 30-second value is a failure ceiling, not an intentional delay. Runtime
+cost came from repeated full firewall scans in the separate HTTP and HTTPS
+subcommands plus the final composite verification.
+
+The approved optimization preserves atomic behavior:
+
+1. perform one shared validation of client, captive, owned-rule, authorization,
+   mode, policy, marker and listener state;
+2. run HTTP and HTTPS mutation paths in isolated internal subshells while
+   suppressing their redundant full scans;
+3. run one complete active-mode equality and duplicate-rule verification;
+4. retain the existing protocol rollback paths on any failure.
+
+Validation and deployment:
+
+- Bash syntax and Git whitespace checks passed;
+- a focused call-trace assertion proved:
+  - one shared preflight;
+  - HTTP before HTTPS;
+  - both protocol paths in composite mode;
+  - one final active-mode verification;
+- optimized firewall helper SHA-256:
+  `bbe15e2d9d1ec9cbde0e4d4ce53bce5fe0f8629573ffdb0795a34753d24bc79d`;
+- previous helper backup:
+  `/home/******/wifipumpkin3/.step9-opt-backup-20261204-111500`.
+
+Measured Pi results:
+
+- warm/idempotent authorization: 3.87 seconds;
+- true cold authorization after complete revoke: 4.49 seconds;
+- cold output confirmed fresh HTTP and HTTPS enablement;
+- the operator accepted the approximately 4.5-second cold path in preference
+  to weakening integrity checks or undertaking a larger rule-cache redesign;
+- final verifier:
+  - PASS: 17;
+  - WARN: 0;
+  - FAIL: 0;
+  - report:
+    `/home/******/wifipumpkin3/reports/wp3-verify-20261204-112920.txt`.
+
+Managed HTTP+HTTPS mode remains running by operator choice with
+`172.16.0.124` authorized.
+
+### Pre-release documentation reconciliation
+
+Before the release commit, the operator requested a documentation audit with
+emphasis on airgap, domain blocking and DNS outage behavior.
+
+Updated current operator documentation:
+
+- `AIRGAP_ALLOWLIST.md`
+  - documents both `WP3_AIRGAP` and `WP3_AIRGAP_PROXY`;
+  - covers forwarded and redirected TCP/80/TCP/443 enforcement;
+  - includes dispatcher verification and complete companion cleanup.
+- `DOMAIN_BLOCKING.md`
+  - documents both `WP3_DOMAIN_BLOCK` and
+    `WP3_DOMAIN_BLOCK_PROXY`;
+  - covers original-destination HTTP/HTTPS rejection;
+  - includes dispatcher verification and complete companion cleanup.
+- `DNS_OUTAGE_TESTING.md`
+  - documents portal-only INPUT position 1 and managed-mode position 2 after
+    `WP3_MITM_INPUT`;
+  - documents FORWARD ordering before QUIC, isolation and authorization;
+  - clarifies DoH and managed UDP/443 behavior.
+- top-level `README.md` and `WP3_CONFIG.md`
+  - document automatic authorized-client HTTP+HTTPS interception;
+  - include managed startup/stop and policy ownership;
+  - link the three policy runbooks.
+- `mitmproxy/README.md` and `mitmproxy/APPROACH.md`
+  - present current Step 9 behavior before retaining phased Step 1-8 history;
+  - replace current-flow HTTP-only and optional-pilot descriptions with the
+    validated multi-client design.
+
+Documentation validation:
+
+- implementation-to-document policy assertions passed;
+- relative Markdown links passed;
+- `git diff --check` passed;
+- historical Step 1 and Step 8 sections remain intentionally labeled as
+  historical evidence rather than being rewritten as current behavior.
+
+### Manual test scenario catalog
+
+The pre-release documentation set now includes `TEST_SCENARIOS.md`, a
+traceable manual catalog for:
+
+- portal-only and managed mitmproxy baselines;
+- automatic HTTP and HTTPS interception, CA trust and QUIC fallback;
+- Google, Cloudflare, combined and total conventional DNS outages;
+- VPN startup and active-VPN DNS failure behavior;
+- forwarded and proxied domain blocking;
+- forwarded and proxied airgap enforcement;
+- client isolation, policy replacement and mutual exclusion;
+- revoke, stop/start, optional-policy persistence and final cleanup.
+
+Every scenario defines an objective, procedure, expected result and cleanup
+condition. The catalog also defines evidence requirements, a reusable test
+record, consistent verdicts and a minimum release-acceptance subset.
+
+Cross-links were added to:
+
+- `README.md`;
+- `AIRGAP_ALLOWLIST.md`;
+- `DOMAIN_BLOCKING.md`;
+- `DNS_OUTAGE_TESTING.md`;
+- `mitmproxy/README.md`.
+
+This is a repository documentation change only. The catalog has not yet been
+copied to the Raspberry Pi, and its manual runtime scenarios have not all been
+executed.

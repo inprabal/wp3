@@ -3,7 +3,8 @@
 **Platform:** Kali Linux on Raspberry Pi  
 **Project directory:** `/home/kali/wifipumpkin3`  
 **Network namespace:** `wp3-ns`  
-**Documentation status:** Initial architecture review — 21 November 2026
+**Documentation status:** Current through automatic HTTP+HTTPS mitmproxy
+validation — 4 December 2026
 
 ---
 
@@ -43,6 +44,8 @@ flowchart TB
         DNS["dnsmasq - DHCP/DNS"]
         FW["Firewall and authorization"]
         PORTAL["Flask captive portal"]
+        MITM["mitmproxy - HTTP/HTTPS"]
+        POLICY["Airgap / domain / DNS policies"]
     end
 
     CLIENT["Authorized test client"]
@@ -54,6 +57,8 @@ flowchart TB
     AP --- CLIENT
     AP --- DNS
     FW --- PORTAL
+    FW --- MITM
+    POLICY --- FW
     FW -.-> ETH
 
     DOCKER -. "Isolation policy" .- FW
@@ -152,14 +157,23 @@ This is intended to be the central configuration for the isolation toolkit.
 | `wp3-revoke.sh` | Removes client authorization |
 | `wp3-captive-firewall.sh` | Captive HTTP redirection rules |
 | `wp3-portal-firewall.sh` | Explicit portal access rules |
+| `wp3-enable-airgap.sh` / `wp3-disable-airgap.sh` | Forwarded and proxied airgap allowlist |
+| `wp3-block-domains.sh` / `wp3-unblock-domains.sh` | Forwarded and proxied domain blocking |
+| `wp3-enable-dns-outage.sh` / `wp3-disable-dns-outage.sh` | Client DNS outage injection |
 | `mitmproxy/wp3-mitmproxy-control.sh` | Starts and stops mitmproxy inside `wp3-ns` |
 | `mitmproxy/wp3-mitmproxy-mode.sh` | Manages protected per-client proxy-mode lifecycle |
 | `mitmproxy/README.md` | Incremental mitmproxy integration and verification |
+| `AIRGAP_ALLOWLIST.md` | Airgap operation, verification and limitations |
+| `DOMAIN_BLOCKING.md` | Domain-block operation, verification and limitations |
+| `DNS_OUTAGE_TESTING.md` | Provider-specific and total DNS-outage testing |
+| `TEST_SCENARIOS.md` | Complete manual runtime scenario catalog and release subset |
 
-The initial mitmproxy integration binds a transparent proxy to
-`127.0.0.1:8081` inside `wp3-ns` without installing a traffic redirect. This
-keeps captive-portal behavior unchanged while the proxy lifecycle is
-validated. See `mitmproxy/README.md` before adding any NAT integration.
+Managed mode binds transparent mitmproxy to `0.0.0.0:8081` inside `wp3-ns`
+behind `WP3_MITM_INPUT`. Successful portal authorization atomically enables
+TCP/80 and TCP/443 redirects plus UDP/443 rejection for that client.
+Unauthorized devices remain on the HTTP captive portal. Every authorized
+phone must manually trust the WP3 mitmproxy CA for HTTPS. See
+`mitmproxy/README.md` for lifecycle, policy interaction and recovery details.
 
 ### 4.4 Captive portal
 
@@ -235,8 +249,12 @@ flowchart TD
     O --> P["wp3-captive-firewall.sh"]
     P --> Q["wp3-portal-firewall.sh"]
     Q --> R["wp3-internet-firewall.sh"]
-    R --> S["Launch wp3-portal.py"]
-    S --> T["Verify firewall and processes"]
+    R --> R2["Prepare empty WP3_MITM base"]
+    R2 --> S["Launch wp3-portal.py"]
+    S --> V{"mitmproxy mode?"}
+    V -- Yes --> M["Start protected mitmproxy and sync clients"]
+    V -- No --> T["Verify firewall and processes"]
+    M --> T
     T --> U["Capture AFTER START baseline"]
 ```
 
@@ -258,8 +276,10 @@ flowchart TD
 | 12 | Captive redirection | `wp3-captive-firewall.sh` |
 | 13 | Portal firewall | `wp3-portal-firewall.sh` |
 | 14 | Internet policy | `wp3-internet-firewall.sh` |
-| 15 | Start Flask portal | `wp3-portal.py` |
-| 16 | Verify and snapshot | Firewall, process and baseline checks |
+| 15 | Prepare empty proxy NAT base | `wp3-mitmproxy-firewall.sh apply` |
+| 16 | Start Flask portal | `wp3-portal.py` |
+| 17 | Optional managed proxy startup | `wp3-mitmproxy-mode.sh start` |
+| 18 | Verify and snapshot | Firewall, process and baseline checks |
 
 ### 5.2 User interaction
 
@@ -272,8 +292,10 @@ The current startup procedure requires:
 5. Detach using Ctrl+B followed by D.( or sudo tmux detach-client -s wp3)
 
 Use `bash ~/wifipumpkin3/wp3-start.sh mitmproxy` for managed per-client HTTP
-proxy mode. No client IP is supplied at startup; each successful portal
-authorization adds that client's proxy rules automatically.
+and HTTPS proxy mode. No client IP is supplied at startup; each successful
+portal authorization atomically adds that client's TCP/80, TCP/443, INPUT and
+UDP/443 fallback rules. Phones must trust the WP3 mitmproxy CA before HTTPS
+testing.
 6. Allow the startup script to resume.
 
 ---
@@ -287,7 +309,8 @@ flowchart TD
     A["Run wp3-stop.sh"] --> B["Capture BEFORE STOP baseline"]
     B --> C["Validate sudo"]
     C --> D["Verify namespace exists"]
-    D --> E["Send Ctrl+C to tmux"]
+    D --> P["Stop managed proxy routing and mitmproxy if present"]
+    P --> E["Send Ctrl+C to tmux"]
     E --> F["Wait and terminate tmux session"]
     F --> G["Fallback WP3 process cleanup"]
     G --> H["Stop hostapd"]
@@ -305,6 +328,7 @@ flowchart TD
 - Flask portal
 - dnsmasq
 - WP3 tmux session
+- managed mitmproxy, when active
 
 ### 6.2 Infrastructure preserved
 
@@ -331,6 +355,7 @@ The startup script currently applies firewall components in this order:
 | 3 | Captive firewall | HTTP redirection |
 | 4 | Portal firewall | Explicit portal access |
 | 5 | Internet firewall | Forwarding and authorization |
+| 6 | Empty `WP3_MITM` base | Safe portal-only base and managed-mode prerequisite |
 
 ### Authorization model
 
@@ -338,10 +363,12 @@ The internet firewall creates and uses the `WP3_AUTH` chain.
 
 The authorization scripts operate on that chain:
 
-- `wp3-authorize.sh` adds authorization.
-- `wp3-revoke.sh` removes authorization.
+- `wp3-authorize.sh` adds forwarding and captive bypass; in managed mode it
+  atomically adds HTTP, HTTPS and QUIC-fallback proxy state.
+- `wp3-revoke.sh` removes proxy state before removing authorization.
 
-The exact rule semantics, insertion positions and NAT dependencies still need a detailed rule-by-rule review.
+Managed mode verifies exact equality among authorized, HTTP redirect/accept,
+HTTPS redirect/accept and QUIC-reject client sets.
 
 ---
 

@@ -10,6 +10,7 @@ PROXY_LOCK="$PROXY_STATE_DIR/mode.lock"
 PROXY_FIREWALL="$ROOT/mitmproxy/wp3-mitmproxy-firewall.sh"
 AUTH_ADDED=0
 CAPTIVE_ADDED=0
+PROXY_ENABLED=0
 
 if [[ $EUID -ne 0 ]]; then
     echo "Run with sudo: sudo $0 <client-ip>"
@@ -79,11 +80,17 @@ if [[ -f "$PROXY_MARKER" ]]; then
     fi
 
     if [[ -f "$PROXY_MARKER" ]] &&
-       ! "$PROXY_FIREWALL" enable-http "$CLIENT" --apply; then
+       ! "$PROXY_FIREWALL" enable-client "$CLIENT" --apply; then
         rollback_authorization
-        echo "ERROR: Proxy routing failed; client authorization was rolled back." >&2
+        echo "ERROR: HTTP+HTTPS proxy routing failed; client authorization was rolled back." >&2
         exit 1
+    elif [[ -f "$PROXY_MARKER" ]]; then
+        PROXY_ENABLED=1
     fi
 fi
 
-echo "Client $CLIENT authorised."
+if (( PROXY_ENABLED )); then
+    echo "Client $CLIENT authorised for HTTP and HTTPS interception."
+else
+    echo "Client $CLIENT authorised."
+fi

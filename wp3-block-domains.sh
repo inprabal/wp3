@@ -98,6 +98,11 @@ for address in "${!resolved[@]}"; do
         -p tcp --dport "$PROXY_PORT" \
         -m conntrack --ctorigdst "$address/32" --ctorigdstport 80 \
         -j REJECT --reject-with tcp-reset
+    ip netns exec "$NS" iptables -A "$PROXY_CHAIN" \
+        -i "$AP" -s "$CLIENT/32" \
+        -p tcp --dport "$PROXY_PORT" \
+        -m conntrack --ctorigdst "$address/32" --ctorigdstport 443 \
+        -j REJECT --reject-with tcp-reset
 done
 
 ip netns exec "$NS" iptables -A "$CHAIN" -j RETURN
@@ -121,7 +126,7 @@ fi
 echo
 echo "Domain blocking is active for $CLIENT."
 echo "Resolved IPv4 addresses are blocked before WP3_AUTH is evaluated."
-echo "Redirected HTTP is blocked by original destination before proxy acceptance."
+echo "Redirected HTTP and HTTPS are blocked by original destination before proxy acceptance."
 echo "Run sudo ./wp3-unblock-domains.sh to remove the block."
 echo
 ip netns exec "$NS" iptables -L "$CHAIN" -n -v --line-numbers

@@ -106,6 +106,11 @@ for address in "${!resolved[@]}"; do
         -p tcp --dport "$PROXY_PORT" \
         -m conntrack --ctorigdst "$address/32" --ctorigdstport 80 \
         -j RETURN
+    ip netns exec "$NS" iptables -A "$PROXY_CHAIN" \
+        -i "$AP" -s "$CLIENT/32" \
+        -p tcp --dport "$PROXY_PORT" \
+        -m conntrack --ctorigdst "$address/32" --ctorigdstport 443 \
+        -j RETURN
 done
 
 ip netns exec "$NS" iptables -A "$CHAIN" \
@@ -117,6 +122,11 @@ ip netns exec "$NS" iptables -A "$PROXY_CHAIN" \
     -i "$AP" -s "$CLIENT/32" \
     -p tcp --dport "$PROXY_PORT" \
     -m conntrack --ctorigdstport 80 \
+    -j REJECT --reject-with tcp-reset
+ip netns exec "$NS" iptables -A "$PROXY_CHAIN" \
+    -i "$AP" -s "$CLIENT/32" \
+    -p tcp --dport "$PROXY_PORT" \
+    -m conntrack --ctorigdstport 443 \
     -j REJECT --reject-with tcp-reset
 ip netns exec "$NS" iptables -A "$PROXY_CHAIN" -j RETURN
 
@@ -139,7 +149,7 @@ echo
 echo "Airgap allowlist is active for $CLIENT."
 echo "Allowed destinations still pass through the normal WP3_AUTH policy."
 echo "All other forwarded IPv4 traffic from this client is rejected."
-echo "Redirected HTTP is filtered by original destination before proxy acceptance."
+echo "Redirected HTTP and HTTPS are filtered by original destination before proxy acceptance."
 echo "Run sudo ./wp3-disable-airgap.sh to remove airgap mode."
 echo
 ip netns exec "$NS" iptables -L "$CHAIN" -n -v --line-numbers

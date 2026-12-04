@@ -37,6 +37,9 @@ if sudo test -f "$ROOT/mitmproxy/.state/mode-active" ||
    sudo env WP3_MITMPROXY_HOST=0.0.0.0 \
        "$PROXY_CONTROL" status >/dev/null 2>&1 ||
    sudo ip netns exec "$NS" iptables -S WP3_MITM_INPUT >/dev/null 2>&1 ||
+   sudo ip netns exec "$NS" iptables -S WP3_MITM_QUIC >/dev/null 2>&1 ||
+   sudo ip netns exec "$NS" iptables -t nat -C PREROUTING \
+       -i wlan2 -p tcp --dport 443 -j WP3_MITM 2>/dev/null ||
    sudo ip netns exec "$NS" iptables -t nat -S WP3_MITM 2>/dev/null |
        grep -q -- '--to-ports 8081'; then
     echo

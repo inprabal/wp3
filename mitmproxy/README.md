@@ -8,7 +8,31 @@ The complete design, lifecycle contract and phased implementation plan are in
 Planned and completed Raspberry Pi changes, verification evidence and rollback
 records are maintained in [`CHANGE_TRACK.md`](CHANGE_TRACK.md).
 
-## Step 1: isolated transparent proxy startup
+The complete manual runtime catalog and release acceptance subset are in
+[`../TEST_SCENARIOS.md`](../TEST_SCENARIOS.md).
+
+## Current managed operation
+
+The normal managed command is:
+
+```bash
+bash ./wp3-start.sh mitmproxy
+```
+
+Mitmproxy listens on `0.0.0.0:8081` behind `WP3_MITM_INPUT`. Each successful
+portal authorization automatically enables transparent TCP/80 and TCP/443
+interception and rejects that client's UDP/443 so QUIC falls back to TCP.
+Unauthorized devices remain captive. Every authorized phone must manually
+trust the WP3 mitmproxy CA for HTTPS.
+
+Airgap and domain blocking cover both forwarded traffic and redirected
+HTTP/HTTPS through original-destination companion chains. DNS outage remains
+an INPUT/FORWARD policy and is ordered after `WP3_MITM_INPUT` in managed mode.
+
+The sections below preserve the phased implementation and rollback history.
+Current operators should use the managed lifecycle described in Step 9.
+
+## Step 1: isolated transparent proxy startup (historical)
 
 Step 1 starts mitmproxy inside `wp3-ns` without redirecting client traffic.
 It verifies that the proxy can run alongside the existing captive portal
@@ -201,9 +225,11 @@ marker, and synchronizes clients that were already authorized.
 
 No client IP is required at startup. When a client completes portal login,
 `wp3-authorize.sh` adds its normal forwarding and captive-bypass rules, then
-adds that client's INPUT accept and TCP/80 redirect while managed proxy mode is
-active. If proxy routing fails, newly added authorization rules are rolled
-back. `wp3-revoke.sh` removes proxy routing before removing authorization.
+atomically adds that client's TCP/80 and TCP/443 redirects, matching INPUT
+accepts, and UDP/443 rejection while managed proxy mode is active. If either
+protocol cannot be enabled, newly added proxy and authorization rules are
+rolled back. `wp3-revoke.sh` removes both protocols before removing
+authorization.
 
 Normal shutdown is:
 
@@ -215,7 +241,7 @@ When proxy state is present, shutdown:
 
 1. blocks new proxy-mode authorization work with the lifecycle lock;
 2. removes the active-mode marker;
-3. removes every per-client redirect and INPUT accept;
+3. removes every per-client HTTPS/QUIC rule, then every HTTP rule;
 4. stops the validated mitmdump PID;
 5. removes `WP3_MITM_INPUT`;
 6. continues with normal portal, WP3, hostapd and dnsmasq shutdown.
@@ -240,7 +266,8 @@ When airgap or domain blocking is active, its companion chain:
 
 - matches the original client address;
 - matches conntrack's original destination address and port;
-- rejects prohibited redirected TCP/80 before mitmproxy accepts it.
+- rejects prohibited redirected TCP/80 and TCP/443 before mitmproxy
+  accepts it.
 
 The companion chains are:
 
@@ -286,6 +313,121 @@ tail -n 20 "$DIAGNOSTIC_LOG"
 
 Diagnostic logging does not replace the full mitmdump log or flow capture.
 Behavior-changing HTTP blocking, timeout and throttling addons remain deferred.
+
+## Step 8: isolated HTTPS pilot design
+
+Step 8 is deployed and validated as a manual, one-authorized-iPhone pilot.
+Normal `wp3-start.sh mitmproxy` startup and portal authorization remain
+HTTP-only; HTTPS always requires the explicit action below.
+
+This section records the Step 8 behavior and is superseded operationally by
+Step 9 automatic authorized-client HTTP+HTTPS interception.
+
+The HTTPS action:
+
+- require the selected client to be authorized already;
+- fail if another HTTPS pilot client is active;
+- require the verified `0.0.0.0:8081` listener;
+- extend original-destination policy dispatch to TCP/443;
+- redirect only the selected client's TCP/443 traffic;
+- reject only the selected client's UDP/443 traffic in an owned FORWARD chain
+  so QUIC falls back to TCP;
+- be removed by client revocation, startup rollback and managed shutdown;
+- never be restored automatically after a restart.
+
+Preview enablement for the already authorized pilot client:
+
+```bash
+sudo ./mitmproxy/wp3-mitmproxy-firewall.sh \
+  enable-https <client-ip>
+```
+
+Apply enablement only after reviewing the preview:
+
+```bash
+sudo ./mitmproxy/wp3-mitmproxy-firewall.sh \
+  enable-https <client-ip> --apply
+```
+
+Preview and apply HTTPS-only rollback:
+
+```bash
+sudo ./mitmproxy/wp3-mitmproxy-firewall.sh \
+  disable-https <client-ip>
+
+sudo ./mitmproxy/wp3-mitmproxy-firewall.sh \
+  disable-https <client-ip> --apply
+```
+
+The managed stop path and client revocation remove HTTPS pilot state before
+stopping the proxy or removing authorization. `disable-all-https --apply` is
+also available for explicit recovery and leaves managed HTTP routing active.
+
+The dedicated test iPhone will receive only the public mitmproxy CA
+certificate by manual transfer. The CA private key remains under the protected
+`mitmproxy/.state/conf/` directory. After installing the profile, the operator
+must enable full trust in iOS Certificate Trust Settings. Pilot rollback
+includes disabling trust and removing the profile from the iPhone.
+
+Safari is the only HTTPS client in the initial pilot. Certificate-pinned
+application testing and pinning bypass are explicitly deferred.
+
+The completed pilot proved trusted Safari HTTPS interception, privacy-limited
+diagnostics, UDP/443 rejection with TCP fallback, IPv6 non-bypass, paired
+airgap/domain enforcement, HTTPS-only rollback, client revocation and clean
+integrated shutdown.
+
+The test iPhone's mitmproxy profile and full-trust toggle remain enabled by
+operator choice after the pilot. Disable full trust or remove that profile
+before using the device outside controlled testing.
+
+## Step 9: automatic HTTP and HTTPS for authorized phones
+
+Step 9 supersedes the manual one-client pilot as the normal managed behavior.
+Start the portal and managed proxy with:
+
+```bash
+bash ./wp3-start.sh mitmproxy
+```
+
+No client address is supplied at startup. Every client that successfully
+completes captive-portal authorization is automatically configured for:
+
+- transparent TCP/80 interception;
+- transparent TCP/443 interception;
+- UDP/443 rejection so QUIC falls back to intercepted TCP;
+- original-destination airgap or domain policy when that client is the
+  currently selected policy target.
+
+Unauthorized clients remain captive and are not HTTPS-intercepted. Existing
+authorized clients are synchronized during managed startup. Revocation removes
+the selected client's HTTPS/QUIC rules before its HTTP and authorization rules.
+Shared TCP/443 and QUIC hooks are created for the first authorized client and
+removed after the last client is revoked.
+
+Each test phone must have the public WP3 mitmproxy CA installed and fully
+trusted manually before HTTPS testing. A phone without that trust will reject
+the generated HTTPS certificates; WP3 does not silently bypass interception.
+Certificate-pinned applications may still reject generated certificates.
+
+Airgap and domain blocking remain mutually exclusive and operate on one
+selected client at a time, but both controls cover that client's redirected
+HTTP and HTTPS traffic. Other authorized phones remain intercepted without
+being included in the selected client's policy.
+
+The composite firewall actions used by the lifecycle are:
+
+```bash
+sudo ./mitmproxy/wp3-mitmproxy-firewall.sh \
+  enable-client <client-ip> [--apply]
+sudo ./mitmproxy/wp3-mitmproxy-firewall.sh \
+  disable-client <client-ip> [--apply]
+sudo ./mitmproxy/wp3-mitmproxy-firewall.sh sync-clients [--apply]
+sudo ./mitmproxy/wp3-mitmproxy-firewall.sh disable-all-clients [--apply]
+```
+
+Protocol-specific actions remain available for diagnostics and targeted
+recovery.
 
 ## Runtime files
 

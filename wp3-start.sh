@@ -40,6 +40,9 @@ if [[ "$PROXY_MODE" == "portal" ]] &&
      sudo env WP3_MITMPROXY_HOST=0.0.0.0 \
          "$ROOT/mitmproxy/wp3-mitmproxy-control.sh" status >/dev/null 2>&1 ||
      sudo ip netns exec "$NS" iptables -S WP3_MITM_INPUT >/dev/null 2>&1 ||
+     sudo ip netns exec "$NS" iptables -S WP3_MITM_QUIC >/dev/null 2>&1 ||
+     sudo ip netns exec "$NS" iptables -t nat -C PREROUTING \
+         -i wlan2 -p tcp --dport 443 -j WP3_MITM 2>/dev/null ||
      sudo ip netns exec "$NS" iptables -t nat -S WP3_MITM 2>/dev/null |
          grep -q -- '--to-ports 8081'; }; then
     echo "ERROR: mitmproxy runtime state is already active."
@@ -139,7 +142,7 @@ sleep 3
 
 if [[ "$PROXY_MODE" == "mitmproxy" ]]; then
     echo
-    echo "Starting protected per-client mitmproxy mode..."
+    echo "Starting protected per-client HTTP+HTTPS mitmproxy mode..."
     if ! sudo "$PROXY_MODE_HELPER" start; then
         echo "ERROR: mitmproxy mode failed to start."
         echo "Captive portal services remain in safe portal-only mode."

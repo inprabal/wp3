@@ -70,7 +70,16 @@ if [[ -f "$PROXY_MARKER" ]] ||
        -j REDIRECT --to-ports 8081 2>/dev/null ||
    ip netns exec "$NS" iptables -C WP3_MITM_INPUT \
        -i wlan2 -s "$CLIENT/32" -p tcp --dport 8081 \
-       -m conntrack --ctorigdstport 80 -j ACCEPT 2>/dev/null; then
+       -m conntrack --ctorigdstport 80 -j ACCEPT 2>/dev/null ||
+   ip netns exec "$NS" iptables -t nat -C WP3_MITM \
+       -s "$CLIENT/32" -p tcp --dport 443 \
+       -j REDIRECT --to-ports 8081 2>/dev/null ||
+   ip netns exec "$NS" iptables -C WP3_MITM_INPUT \
+       -i wlan2 -s "$CLIENT/32" -p tcp --dport 8081 \
+       -m conntrack --ctorigdstport 443 -j ACCEPT 2>/dev/null ||
+   ip netns exec "$NS" iptables -C WP3_MITM_QUIC \
+       -i wlan2 -s "$CLIENT/32" -p udp --dport 443 \
+       -j REJECT --reject-with icmp-port-unreachable 2>/dev/null; then
     if [[ ! -x "$PROXY_FIREWALL" ]]; then
         echo "ERROR: Proxy routing exists but its firewall helper is unavailable." >&2
         exit 1
@@ -81,7 +90,7 @@ if [[ -f "$PROXY_MARKER" ]] ||
         echo "ERROR: Timed out waiting for the proxy-mode lifecycle lock." >&2
         exit 1
     fi
-    "$PROXY_FIREWALL" disable-http "$CLIENT" --apply
+    "$PROXY_FIREWALL" disable-client "$CLIENT" --apply
 fi
 
 remove_rule filter WP3_AUTH \

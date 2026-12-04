@@ -131,7 +131,9 @@ Mitmproxy is not required in this mode.
 
 ## Portal-plus-mitmproxy traffic flow
 
-The initial integration covers HTTP only.
+Current managed mode automatically covers HTTP and HTTPS for every authorized
+client. The phased HTTP-only and one-client HTTPS designs later in this
+document are retained as implementation history.
 
 ### Unauthorized HTTP
 
@@ -154,6 +156,21 @@ client TCP/80
     -> Internet
 ```
 
+### Authorized HTTPS
+
+```text
+client TCP/443
+    -> WP3_MITM
+    -> REDIRECT 8081
+    -> WP3_MITM_INPUT original-port-443 policy
+    -> authorized-client ACCEPT
+    -> mitmproxy
+    -> Internet
+```
+
+Selected-client UDP/443 is rejected in `WP3_MITM_QUIC` before `WP3_AUTH` so
+QUIC falls back to intercepted TCP. Unauthorized TCP/443 is not redirected.
+
 Placing `WP3_MITM` after `WP3_CAPTIVE` ensures that unauthorized HTTP reaches
 the portal first. An unauthorized connection is consumed by the portal
 redirect and does not continue to the proxy chain.
@@ -165,6 +182,7 @@ Expected `PREROUTING` order:
 ```text
 1. wlan2 TCP/80 -> WP3_CAPTIVE
 2. wlan2 TCP/80 -> WP3_MITM
+3. wlan2 TCP/443 -> WP3_MITM, only while at least one client is enabled
 ```
 
 ### Proxy routing disabled
@@ -174,19 +192,21 @@ WP3_MITM
     -> RETURN
 ```
 
-### HTTP proxy routing enabled
+### HTTP and HTTPS proxy routing enabled
 
 ```text
 WP3_MITM
-    -> REDIRECT 8081
+    -> selected-client TCP/80 REDIRECT 8081
+    -> selected-client TCP/443 REDIRECT 8081
+    -> RETURN
 ```
 
 The chain must not contain a redirect unless mitmproxy has passed PID and
 listener readiness checks.
 
-HTTPS will require a separate authorization-aware design because unauthorized
-TCP/443 does not pass through the HTTP captive chain. It must not be added by
-copying the HTTP rule.
+HTTPS uses a separate shared TCP/443 PREROUTING hook because unauthorized
+TCP/443 does not pass through the HTTP captive chain. Only authorized client
+addresses receive TCP/443 redirect rules.
 
 ## Listener design
 
@@ -202,10 +222,10 @@ This proves coexistence while preventing AP clients from connecting directly.
 
 ### Redirect-enabled phase
 
-Before enabling NAT routing, the listener must bind an address that receives
-redirected connections. The final bind address and corresponding INPUT
-restriction must be validated together. Direct client connections to port
-`8081` must not bypass the intended routing path.
+Managed mitmproxy listens on `0.0.0.0:8081` inside `wp3-ns`.
+`WP3_MITM_INPUT` accepts only redirected connections whose conntrack original
+port is 80 or 443 for an enabled client. Direct AP-client connections to
+`8081` are rejected.
 
 Port `8080` remains reserved for the Flask portal.
 
@@ -230,11 +250,13 @@ Mitmproxy may be absent from the system.
 4. Start mitmproxy inside `wp3-ns`.
 5. Verify the recorded PID, process identity and listener.
 6. Mark managed proxy mode active.
-7. Synchronize per-client rules for existing authorized clients.
-8. Add later clients when portal authorization reveals their IP address.
+7. Synchronize HTTP, HTTPS and QUIC rules for existing authorized clients.
+8. Atomically add both protocols when portal authorization reveals a later
+   client IP address.
 9. Verify that `WP3_CAPTIVE` precedes `WP3_MITM`.
 10. Verify that unauthorized HTTP still reaches the portal.
-11. Verify that authorized HTTP appears in the mitmproxy flow capture.
+11. Verify that authorized HTTP and HTTPS appear in the mitmproxy flow
+    capture.
 12. Report portal-plus-mitmproxy mode.
 
 ## Stop sequence
@@ -242,7 +264,8 @@ Mitmproxy may be absent from the system.
 The order is mandatory:
 
 1. Remove the managed-mode marker while holding the lifecycle lock.
-2. Disable every per-client `WP3_MITM` redirect and INPUT accept.
+2. Disable every per-client HTTPS/QUIC rule, then every HTTP redirect and
+   INPUT accept.
 3. Verify that port `8081` is no longer a NAT target.
 4. Stop mitmproxy using its recorded and validated PID.
 5. Remove mode-level INPUT protection.
@@ -275,23 +298,28 @@ is explicitly designed and tested.
 ### DNS outage
 
 DNS outage remains an iptables function. Its existing `INPUT` and `FORWARD`
-hooks are independent of HTTP proxy request processing.
+hooks are independent of HTTP proxy request processing. In managed mode,
+`WP3_MITM_INPUT` remains INPUT rule 1 and `WP3_DNS_OUTAGE` is inserted as rule
+2; DNS traffic returns from the proxy chain and is then evaluated by the
+outage chain.
 
 ### Airgap
 
 The existing `WP3_AIRGAP` chain remains responsible for forwarded traffic.
-Transparent HTTP first enters a companion `WP3_AIRGAP_PROXY` chain through
-`WP3_MITM_POLICY`. The companion matches the client and conntrack original
-destination before `WP3_MITM_INPUT` accepts the redirected connection.
-Disallowed HTTP therefore never reaches mitmproxy.
+Transparent HTTP and HTTPS first enter a companion
+`WP3_AIRGAP_PROXY` chain through `WP3_MITM_POLICY`. The companion matches the
+client and conntrack original destination before `WP3_MITM_INPUT` accepts the
+redirected connection. Disallowed HTTP or HTTPS therefore never reaches
+mitmproxy.
 
 ### IP-based domain blocking
 
 The existing `WP3_DOMAIN_BLOCK` chain remains responsible for forwarded
 traffic. `WP3_DOMAIN_BLOCK_PROXY` applies the same resolved-address policy to
-redirected HTTP by matching conntrack original destination before proxy
-acceptance. HTTP hostname rules may later be implemented as mitmproxy addons,
-but they do not replace this network isolation.
+redirected HTTP and HTTPS by matching conntrack original
+destination before proxy acceptance. HTTP hostname rules may later be
+implemented as mitmproxy addons, but they do not replace this network
+isolation.
 
 Airgap and domain-block modes are mutually exclusive. Their proxy companion
 chains can remain while proxy mode is stopped; managed startup discovers the
@@ -370,12 +398,46 @@ around HTTP/HTTPS policy.
   as a documented limitation.
 - Defer behavior-changing blocking, timeout and throttling addons.
 
-### Step 8: HTTPS
+### Step 8: HTTPS — complete with retained iPhone CA trust exception
 
-- Add CA installation guidance.
-- Add authorization-aware TCP/443 routing.
-- Define QUIC behavior.
-- Test certificate pinning and failure behavior.
+- Keep normal managed startup and portal authorization HTTP-only.
+- Add an explicit, ephemeral one-authorized-client HTTPS pilot action.
+- Redirect only that client's TCP/443 traffic after authorization, listener
+  readiness and original-destination policy checks pass.
+- Reject that client's UDP/443 traffic in an owned FORWARD chain so QUIC
+  cannot bypass transparent TCP interception.
+- Extend airgap and domain-block proxy companions to original TCP/443 before
+  any HTTPS redirect is enabled.
+- Transfer only the public mitmproxy CA certificate to the dedicated test
+  iPhone, enable full trust manually, and remove the profile and trust after
+  the pilot. The CA private key remains in the protected proxy confdir.
+- Require revoke, startup rollback and managed shutdown to remove all HTTPS
+  redirect, INPUT-accept and QUIC-reject state before authorization or the
+  proxy process is removed.
+- Verify Safari HTTPS, diagnostic privacy, policy enforcement, QUIC fallback,
+  IPv6 non-bypass, direct-HTTPS recovery and final stopped state.
+- Defer certificate-pinned application testing and any pinning bypass.
+
+### Step 9: automatic authorized-client HTTP and HTTPS — implemented locally
+
+- Make `wp3-start.sh mitmproxy` synchronize both HTTP and HTTPS for every
+  currently authorized client.
+- Atomically enable TCP/80, TCP/443 and UDP/443 fallback enforcement after
+  each future captive-portal authorization.
+- Maintain exact equality among authorized-client, HTTP redirect/accept,
+  HTTPS redirect/accept and QUIC-reject client sets.
+- Share one TCP/443 PREROUTING hook and one pre-authorization QUIC chain across
+  all intercepted clients, creating them for the first client and removing
+  them after the final client.
+- Remove HTTPS/QUIC state before HTTP state during revoke, startup rollback and
+  managed shutdown.
+- Keep unauthorized devices captive and outside HTTPS interception.
+- Require manual public-CA installation and full trust on every test phone;
+  never silently bypass interception for an unprovisioned device.
+- Continue applying airgap or domain blocking to one selected client at a
+  time, covering both redirected HTTP and HTTPS for that client.
+- Retain protocol-specific firewall actions for diagnostics and targeted
+  recovery.
 
 ## Verification gates
 

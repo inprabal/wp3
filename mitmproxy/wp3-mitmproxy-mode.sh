@@ -73,9 +73,9 @@ start_mode() {
     fi
 
     install -o root -g root -m 0644 /dev/null "$MARKER"
-    if ! "$FIREWALL" sync-http --apply; then
+    if ! "$FIREWALL" sync-clients --apply; then
         rm -f -- "$MARKER"
-        "$FIREWALL" disable-all-http --apply || true
+        "$FIREWALL" disable-all-clients --apply || true
         env WP3_MITMPROXY_HOST=0.0.0.0 "$CONTROL" stop || true
         "$FIREWALL" unprepare-mode --apply || true
         echo "ERROR: Proxy-mode startup failed and was rolled back." >&2
@@ -90,7 +90,7 @@ stop_mode() {
     lock_mode
 
     rm -f -- "$MARKER"
-    "$FIREWALL" disable-all-http --apply
+    "$FIREWALL" disable-all-clients --apply
     env WP3_MITMPROXY_HOST=0.0.0.0 "$CONTROL" stop
     "$FIREWALL" unprepare-mode --apply
     echo "WP3 mitmproxy mode stopped safely."

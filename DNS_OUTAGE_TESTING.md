@@ -12,6 +12,9 @@ application and its on-device VPN:
 - Report or tolerate resolver failures
 - Recover after DNS service returns
 
+See the traceable manual cases in
+[`TEST_SCENARIOS.md`](TEST_SCENARIOS.md#dns-outage-scenarios).
+
 The implementation uses two standalone scripts:
 
 - [`wp3-enable-dns-outage.sh`](wp3-enable-dns-outage.sh) creates a
@@ -20,7 +23,7 @@ The implementation uses two standalone scripts:
   rules and restores normal DNS handling.
 
 The scripts do not modify WP3 startup, shutdown, captive-portal, DHCP,
-dnsmasq, authorization, or application configuration.
+dnsmasq, authorization, mitmproxy routing, or application configuration.
 
 ## Why this method is used
 
@@ -68,6 +71,14 @@ Client -> wlan2 -> external resolver:53 -> namespace FORWARD
 
 The `WP3_DNS_OUTAGE` chain is therefore attached to both `INPUT` and
 `FORWARD`.
+
+In portal-only mode it is INPUT rule 1. In managed mitmproxy mode,
+`WP3_MITM_INPUT` remains the first INPUT rule and DNS outage is inserted as
+rule 2. DNS packets do not match the proxy listener rules, so they return from
+`WP3_MITM_INPUT` and are then evaluated by `WP3_DNS_OUTAGE`.
+
+The FORWARD outage hook remains rule 1. This is before `WP3_MITM_QUIC`,
+`WP3_AIRGAP`, `WP3_DOMAIN_BLOCK`, and `WP3_AUTH`.
 
 ## Total-mode blocked traffic
 
@@ -220,8 +231,10 @@ The script:
 6. Adds a final `RETURN` so other traffic and clients continue through the
    normal WP3 policy.
 7. Removes duplicate chain jumps.
-8. Inserts one jump at position 1 in both `INPUT` and `FORWARD`.
-9. Displays active rules and counters.
+8. Inserts the FORWARD jump at position 1.
+9. Inserts the INPUT jump at position 1 in portal-only mode or position 2
+   immediately after `WP3_MITM_INPUT` in managed mitmproxy mode.
+10. Displays active rules and counters.
 
 ## Running the enable script repeatedly
 
@@ -269,9 +282,22 @@ grep WP3_DNS_OUTAGE
 Expected:
 
 ```text
--A INPUT -j WP3_DNS_OUTAGE
 -A FORWARD -j WP3_DNS_OUTAGE
 ```
+
+INPUT is one of:
+
+```text
+# Portal-only mode
+-A INPUT -j WP3_DNS_OUTAGE
+
+# Managed mitmproxy mode
+-A INPUT -j WP3_MITM_INPUT
+-A INPUT -j WP3_DNS_OUTAGE
+```
+
+Treat duplicate hooks, or `WP3_DNS_OUTAGE` before `WP3_MITM_INPUT` in managed
+mode, as an invalid ordering.
 
 Increasing counters on a provider rule prove that the client attempted to
 reach that provider address. Increasing counters on total-mode DNS rules
@@ -407,6 +433,11 @@ not a DNS-only outage.
 The provider-specific rules also block HTTPS and QUIC sent directly to the
 four well-known resolver IP addresses. They do not guarantee that hostname
 endpoints such as `cloudflare-dns.com` use those addresses.
+
+In managed mitmproxy mode, authorized-client UDP/443 is rejected by
+`WP3_MITM_QUIC` so QUIC falls back to TCP. TCP/443 DoH remains general HTTPS
+traffic and can pass through mitmproxy unless its actual destination address
+is covered by a provider-specific outage or another selected network policy.
 
 If MTD contains its own DoH client, identify its actual resolver addresses or
 inject the failure in the VPN/backend test environment. Do not block broad

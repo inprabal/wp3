@@ -16,6 +16,7 @@ TEMPLATE_DIR = PORTAL_DIR / "templates"
 STATIC_DIR = PORTAL_DIR / "static"
 
 AUTH_SCRIPT = Path("/usr/local/sbin/wp3-authorize")
+AUTH_TIMEOUT_SECONDS = 30
 
 # Load portal configuration.
 config = configparser.ConfigParser()
@@ -135,7 +136,7 @@ def portal():
         subprocess.run(
             ["/usr/bin/sudo", "-n", str(AUTH_SCRIPT), str(client_ip)],
             check=True,
-            timeout=5,
+            timeout=AUTH_TIMEOUT_SECONDS,
             capture_output=True,
             text=True
         )

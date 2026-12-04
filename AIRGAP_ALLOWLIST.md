@@ -4,36 +4,51 @@
 
 WP3 airgap mode restricts one connected client to a small set of explicitly
 allowed domains. All other forwarded IPv4 traffic from that client is
-rejected.
+rejected. In managed mitmproxy mode, the same resolved-address allowlist is
+also enforced against the original destination of redirected HTTP and HTTPS
+before mitmproxy accepts the connection.
 
 This is useful for testing an application in a controlled environment where
 only selected backend services should remain reachable.
+
+See the traceable manual cases in
+[`TEST_SCENARIOS.md`](TEST_SCENARIOS.md#airgap-allowlist-scenarios).
 
 The implementation uses two standalone scripts:
 
 - [`wp3-enable-airgap.sh`](wp3-enable-airgap.sh) resolves the supplied domains,
   allows their current IPv4 addresses for one client, and rejects every other
-  forwarded IPv4 destination for that client.
+  forwarded or transparently proxied IPv4 destination for that client.
 - [`wp3-disable-airgap.sh`](wp3-disable-airgap.sh) removes the airgap firewall
-  chain and restores normal WP3 forwarding behavior.
+  and proxy-policy chains and restores normal WP3 behavior.
 
 The scripts do not modify WP3 startup, shutdown, authorization,
-captive-portal, or Squid configuration.
+captive-portal, or mitmproxy process configuration.
 
 ## How it works
 
 Client traffic follows this path:
 
 ```text
-Wi-Fi client
-  -> wlan2 inside wp3-ns
-  -> WP3 firewall
-  -> host network
-  -> Squid or Internet
+Direct/non-proxied traffic:
+  Wi-Fi client -> wlan2 -> WP3_AIRGAP -> WP3_AUTH -> Internet
+
+Redirected HTTP/HTTPS in managed mitmproxy mode:
+  Wi-Fi client -> WP3_MITM -> REDIRECT 8081
+  -> WP3_MITM_INPUT -> WP3_MITM_POLICY
+  -> WP3_AIRGAP_PROXY -> mitmproxy or REJECT
 ```
 
-The enable script creates a dedicated `WP3_AIRGAP` chain in the `wp3-ns`
-namespace and inserts its jump at the beginning of `FORWARD`.
+The enable script creates two dedicated chains in `wp3-ns`:
+
+- `WP3_AIRGAP` for traffic evaluated in `FORWARD`;
+- `WP3_AIRGAP_PROXY` for redirected TCP/80 and TCP/443, matched using
+  conntrack's original destination address and port.
+
+It inserts `WP3_AIRGAP` at the beginning of `FORWARD`. If managed proxy mode
+is prepared, it inserts `WP3_AIRGAP_PROXY` at the beginning of
+`WP3_MITM_POLICY`. If the policy is enabled while proxy mode is stopped, the
+companion chain remains ready and managed startup attaches it.
 
 The chain applies rules in this order:
 
@@ -60,7 +75,7 @@ using the existing firewall policy.
 - The host can resolve every requested domain using `getent ahostsv4`.
 - Python 3 is available for client-address validation.
 - The scripts are run from the WP3 project directory with `sudo`.
-- `WP3_DOMAIN_BLOCK` is not active.
+- Neither `WP3_DOMAIN_BLOCK` nor `WP3_DOMAIN_BLOCK_PROXY` is active.
 
 Allow the device to complete captive-portal authorization before enabling
 airgap mode. Enabling restrictive forwarding before login may change captive
@@ -118,17 +133,22 @@ The script:
 3. Refuses to continue if `WP3_DOMAIN_BLOCK` is active.
 4. Resolves every supplied domain to its current IPv4 addresses.
 5. Exits without changing firewall rules if any domain fails to resolve.
-6. Creates or refreshes `WP3_AIRGAP`.
+6. Creates or refreshes `WP3_AIRGAP` and `WP3_AIRGAP_PROXY`.
 7. Adds client-specific `RETURN` rules for allowed destination addresses.
-8. Adds a client-specific final `REJECT` for all other destinations.
-9. Adds a generic `RETURN` so other clients remain unaffected.
-10. Inserts one jump to `WP3_AIRGAP` at the beginning of `FORWARD`.
-11. Displays the active rules and counters.
+8. Adds paired original-port-80 and original-port-443 `RETURN` rules for each
+   allowed destination in the proxy companion.
+9. Adds client-specific final rejects for every other forwarded or redirected
+   destination.
+10. Adds generic `RETURN` rules so other clients remain unaffected.
+11. Inserts one jump to `WP3_AIRGAP` at the beginning of `FORWARD`.
+12. Attaches `WP3_AIRGAP_PROXY` to `WP3_MITM_POLICY` when that dispatcher
+    exists.
+13. Displays both active chains and counters.
 
 ## Running the enable script multiple times
 
-Each successful run replaces the previous `WP3_AIRGAP` contents. Rules do not
-accumulate.
+Each successful run replaces the previous `WP3_AIRGAP` and
+`WP3_AIRGAP_PROXY` contents. Rules do not accumulate.
 
 Always include the complete set of domains that should remain allowed:
 
@@ -190,6 +210,22 @@ sudo ip netns exec wp3-ns iptables \
 
 The jump to `WP3_AIRGAP` should appear before the jump to `WP3_AUTH`.
 
+When managed mitmproxy mode is active, also inspect:
+
+```bash
+sudo ip netns exec wp3-ns iptables \
+  -L WP3_AIRGAP_PROXY \
+  -n -v --line-numbers
+
+sudo ip netns exec wp3-ns iptables \
+  -S WP3_MITM_POLICY
+```
+
+`WP3_AIRGAP_PROXY` must contain paired original-port-80 and
+original-port-443 rules. `WP3_MITM_POLICY` must jump to it before its final
+`RETURN`. Increasing companion counters prove redirected traffic was evaluated
+before proxy acceptance.
+
 ## Capture network attempts
 
 Capture client traffic and firewall rejection responses:
@@ -225,6 +261,9 @@ The script removes:
 - Every jump from `FORWARD` to `WP3_AIRGAP`
 - All rules in `WP3_AIRGAP`
 - The `WP3_AIRGAP` chain
+- Every dispatcher jump from `WP3_MITM_POLICY` to `WP3_AIRGAP_PROXY`
+- All rules in `WP3_AIRGAP_PROXY`
+- The `WP3_AIRGAP_PROXY` chain
 
 The command is idempotent. Running it when airgap mode is not active reports
 that there is nothing to remove.
@@ -253,11 +292,25 @@ grep WP3_AIRGAP
 
 No output means the jump was removed.
 
+The proxy companion should also be absent:
+
+```bash
+sudo ip netns exec wp3-ns iptables \
+  -S WP3_AIRGAP_PROXY
+
+sudo ip netns exec wp3-ns iptables \
+  -S WP3_MITM_POLICY |
+grep WP3_AIRGAP_PROXY
+```
+
+An absent companion chain and no dispatcher output confirm complete removal.
+
 ## Interaction with WP3 shutdown
 
 [`wp3-stop.sh`](wp3-stop.sh) stops application services but intentionally
 preserves the namespace, interfaces, routes, firewall, and authorization
-state. It does not automatically remove `WP3_AIRGAP`.
+state. Managed stop removes `WP3_MITM_POLICY`, but it does not automatically
+remove `WP3_AIRGAP` or `WP3_AIRGAP_PROXY`.
 
 Use this shutdown sequence:
 
@@ -318,9 +371,10 @@ or HTTP hostnames.
 
 ### URL paths cannot be filtered
 
-The firewall cannot allow one HTTPS URL path while rejecting another path on
-the same destination. URL-level filtering requires a proxy capable of
-inspecting the application protocol.
+These firewall chains cannot allow one HTTPS URL path while rejecting another
+path on the same destination. Although mitmproxy can inspect trusted HTTPS,
+this airgap policy intentionally matches only the original destination IP and
+port.
 
 ### Cellular traffic is outside WP3
 
