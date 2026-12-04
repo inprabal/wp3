@@ -3271,3 +3271,115 @@ Final state:
 THR-06 passed. THR-04 HTTPS termination, host isolation and recovery passed;
 original-port-80 termination remains explicitly unverified because the phone
 browser upgraded the HTTP request to HTTPS.
+
+## Step 11: Storage housekeeping
+
+**Status:** Local implementation complete; Raspberry Pi deployment and runtime
+validation pending operator approval.
+
+### Objective
+
+Bound growth from full mitmproxy flow captures, normal logs, privacy-limited
+diagnostics, verifier reports and baselines without risking the active proxy
+run, CA material, runtime configuration or deployment backups.
+
+### Repository changes
+
+- Added `wp3-housekeeping.sh`:
+  - dry-run by default and mutation only with `--apply`;
+  - retains the active mitmproxy run plus five completed run timestamps;
+  - treats each run's normal log, `.flows` capture and diagnostic JSONL as one
+    timestamp group;
+  - retains the twenty newest verifier reports;
+  - delegates baseline policy to `wp3-baseline-cleanup.sh`;
+  - reports top-level deployment backups but never deletes them;
+  - rejects unsafe directories, symlinks, malformed runtime metadata and
+    concurrent execution;
+  - refuses cleanup when a live mitmdump PID lacks current-run metadata.
+- Added focused temporary-directory tests in
+  `mitmproxy/tests/test_wp3_housekeeping.py`.
+- Added the operator policy and procedure in `HOUSEKEEPING.md`.
+- Added HSK-01 through HSK-05 to `TEST_SCENARIOS.md`.
+
+### Local validation
+
+- `bash -n wp3-housekeeping.sh` passed.
+- The complete Python suite passed: 20 tests, zero failures.
+- Housekeeping tests proved:
+  - dry run reports targets without deletion;
+  - apply preserves the active run and five newest completed runs;
+  - apply preserves the twenty newest verifier reports;
+  - apply delegates baseline mutation explicitly;
+  - malformed active metadata refuses cleanup;
+  - a live proxy without active metadata refuses cleanup;
+  - incomplete historical timestamp groups do not abort cleanup.
+- `git diff --check` passed.
+
+### Raspberry Pi deployment gate
+
+Before applying housekeeping on the Pi:
+
+1. Capture the normal pre-deployment baseline.
+2. Back up the files changed by this step.
+3. Deploy and checksum-verify the script and documentation.
+4. Run remote Bash syntax and Python tests.
+5. Run `wp3-housekeeping.sh` without `--apply`.
+6. Review every selected path, selected byte count, active-run timestamp and
+   deployment-backup count with the operator.
+7. Request separate explicit approval before `--apply`.
+8. After apply, run HSK-01 through HSK-05 and `wp3-verify.sh`.
+
+### Deployment and dry-run validation
+
+The operator approved Pi deployment and dry-run validation only.
+
+- Existing documentation was backed up under:
+  `/home/******/wifipumpkin3/.step11-backup-20261204-173438`.
+- The housekeeping script, operator guide, tests and documentation were
+  deployed.
+- All deployed file hashes matched the locally validated files.
+- Remote Bash syntax validation passed.
+- The Pi-side Python suite passed: 20 tests, zero failures.
+- The first dry run stopped safely without deleting anything when it
+  encountered an incomplete historical timestamp group with no diagnostic
+  JSONL file.
+- The missing-file path was corrected to treat an absent member of a run group
+  as already absent rather than as a fatal shell status.
+- A regression test for incomplete historical runs was added locally and on
+  the Pi.
+- Corrected script and test hashes matched after redeployment.
+- The corrected dry run passed with:
+  - active timestamp `20261204-154325` protected;
+  - five newest completed runs retained;
+  - twenty newest verifier reports retained;
+  - 40 old regular files selected;
+  - 978,666 bytes selected;
+  - baseline helper remaining in dry-run mode;
+  - four deployment-backup directories reported and excluded.
+
+At the end of the dry-run phase, no housekeeping `--apply` operation had
+occurred and all candidate files remained unchanged.
+
+### Approved apply and post-verification
+
+The operator separately approved the reviewed housekeeping apply.
+
+- `wp3-housekeeping.sh --apply` exited successfully.
+- Deleted 40 old regular files totaling 978,666 bytes:
+  - 18 files from completed proxy timestamp groups;
+  - 22 old verifier reports.
+- Retained active run timestamp `20261204-154325`.
+- Retained the five newest completed proxy runs.
+- Retained the twenty newest verifier reports.
+- The baseline helper retained its three newest baselines and three protected
+  reference baselines; no baseline was selected for deletion.
+- All four deployment-backup directories remained present.
+- Post-apply mitmdump PID `4116201` remained active.
+- The active run log and `.flows` capture remained present.
+- The housekeeping lock was removed.
+- A post-apply dry run passed with zero files and zero bytes selected.
+- Final filesystem state remained 59 GB total, 22 GB used, 35 GB available,
+  39% utilization.
+
+**Step 11 result:** Deployment, Pi-side tests, reviewed dry run, approved
+apply and post-apply retention verification passed.

@@ -28,6 +28,7 @@ Detailed operator references:
 | Airgap allowlist | AIR-01 to AIR-10 | Allowed/denied destinations, dependencies, HTTP/HTTPS, isolation, recovery |
 | Throttling | THR-01 to THR-06 | Named profiles, exact matching, isolation, live reload, recovery |
 | Lifecycle and rollback | LIFE-01 to LIFE-06 | Revoke, stop/start, cleanup, orphan checks, verifier |
+| Housekeeping | HSK-01 to HSK-05 | Dry run, active-run protection, retention, refusal paths, backups |
 
 ## Environment requirements
 
@@ -869,6 +870,90 @@ python3 ./mitmproxy/wp3-mitmproxy-rules.py \
 - Optional policy chains are absent.
 - Network isolation infrastructure remains intact.
 
+## Housekeeping scenarios
+
+Run these scenarios only after reading [HOUSEKEEPING.md](HOUSEKEEPING.md).
+Use a dry run before every apply operation.
+
+### HSK-01: Dry-run safety
+
+**Steps:**
+
+1. Record the count and size of matching proxy runs, verifier reports and
+   baselines.
+2. Run `bash ./wp3-housekeeping.sh`.
+3. Review every `[WOULD DELETE]` entry and the selected byte total.
+4. Recount the same files.
+
+**Expected:**
+
+- No proxy run, report or baseline is deleted.
+- The script reports that dry-run mode is active.
+- The before and after counts are identical.
+
+### HSK-02: Active-run protection
+
+**Prerequisite:** Managed mitmproxy is running with valid
+`mitmproxy/.state/current-run.env` metadata.
+
+**Steps:**
+
+1. Run the housekeeping dry run.
+2. Identify the timestamp reported as the active run.
+3. Confirm its log, flow capture and diagnostic file are not deletion targets.
+
+**Expected:**
+
+- The timestamp is reported as `[KEEP ACTIVE]`.
+- None of the active run's files is selected.
+- A live mitmdump PID without current-run metadata causes refusal rather than
+  cleanup.
+
+### HSK-03: Apply default retention
+
+**Prerequisite:** HSK-01 and HSK-02 passed and every deletion target was
+approved.
+
+```bash
+bash ./wp3-housekeeping.sh --apply
+```
+
+**Expected:**
+
+- The active run is preserved.
+- The five newest completed proxy runs are preserved.
+- The twenty newest `wp3-verify-*.txt` reports are preserved.
+- Older matching files are deleted as complete timestamp groups.
+- Baseline retention is delegated to `wp3-baseline-cleanup.sh`.
+
+### HSK-04: Invalid metadata and unsafe-path refusal
+
+**Steps:**
+
+1. In a temporary test fixture, supply malformed current-run metadata.
+2. Repeat with a symlink replacing one managed housekeeping directory.
+3. Attempt apply mode in each fixture.
+
+**Expected:**
+
+- Both operations exit nonzero before deleting files.
+- The error identifies the invalid metadata or unsafe directory.
+- Existing files remain unchanged.
+
+### HSK-05: Deployment-backup exclusion
+
+**Steps:**
+
+1. Note the count of top-level `.step*-backup-*` directories.
+2. Run dry-run and then an approved apply.
+3. Recount the backup directories.
+
+**Expected:**
+
+- The script reports the backup count.
+- Automatic backup deletion remains disabled.
+- The before and after counts are identical.
+
 ## Result interpretation
 
 Use these verdicts consistently:
@@ -913,3 +998,5 @@ For a release claiming multi-client support, also run DOM-07, AIR-08,
 LIFE-02, and LIFE-03 with two CA-provisioned devices.
 
 For a release claiming throttling support, also run THR-01 through THR-06.
+
+For a release claiming housekeeping support, also run HSK-01 through HSK-05.

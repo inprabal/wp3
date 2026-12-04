@@ -194,6 +194,8 @@ see `THROTTLING.md`.
 | `wp3-stop.sh` | Stops application services |
 | `wp3-verify.sh` | Independent operational verification |
 | `wp3-capture-baseline.sh` | Captures diagnostic snapshots |
+| `wp3-housekeeping.sh` | Dry-run-first retention for completed proxy runs, verifier reports and baselines |
+| `HOUSEKEEPING.md` | Housekeeping policy, operation, safety boundaries and recovery |
 
 ### 4.6 Core software patch
 
