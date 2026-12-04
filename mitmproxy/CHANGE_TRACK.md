@@ -3099,3 +3099,175 @@ Cross-links were added to:
 This is a repository documentation change only. The catalog has not yet been
 copied to the Raspberry Pi, and its manual runtime scenarios have not all been
 executed.
+
+## Step 10: live per-client and per-host throttle profiles
+
+**Status:** Local implementation and validation complete. No Step 10
+Raspberry Pi mutation has occurred.
+
+### Selected behavior
+
+The operator selected:
+
+- named `regular`, `slow`, `degraded`, and `offline` profiles;
+- exact client IPv4 plus exact host matching;
+- live CLI updates without a mitmproxy restart;
+- strict refusal of invalid initial configuration;
+- packet termination for the `offline` profile;
+- a later, separate operator dashboard;
+- a later, separate bounded and redacted body-capture phase.
+
+Profile values:
+
+| Profile | Latency | Download | Upload |
+|---|---:|---:|---:|
+| `regular` | 0 ms | Unlimited | Unlimited |
+| `slow` | 1000 ms | 512 Kbit/s | 256 Kbit/s |
+| `degraded` | 3000 ms | 128 Kbit/s | 64 Kbit/s |
+| `offline` | Terminate | N/A | N/A |
+
+### Local implementation
+
+- `mitmproxy/addons/wp3_profiles.py`
+  - defines the strict versioned schema, profiles, normalization, matching,
+    and body-size delay calculations;
+  - rejects non-WP3 IPv4 clients, wildcard or malformed hosts, unknown fields,
+    unsupported profiles, and duplicate client/host keys.
+- `mitmproxy/addons/wp3_throttle.py`
+  - uses asynchronous request/response hooks;
+  - adds one profile latency before the upstream request;
+  - adds buffered-body upload/download completion delay;
+  - terminates matching `offline` flows;
+  - reloads valid atomic updates and retains the last valid rules after an
+    invalid external live replacement.
+- `mitmproxy/wp3-mitmproxy-rules.py`
+  - provides `profiles`, `list`, `validate`, `set`, `remove`, and `clear`;
+  - keeps mutations dry-run by default;
+  - serializes writers, flushes temporary files, and atomically replaces the
+    rules file;
+  - preserves mode and ownership when invoked through `sudo`.
+- `mitmproxy/wp3-mitmproxy-control.sh`
+  - creates an empty `0640` rules file for the runtime user;
+  - validates it as that user before starting mitmproxy;
+  - loads the throttle addon and exports `THROTTLE_RULES`.
+- `THROTTLING.md` and `TEST_SCENARIOS.md`
+  - document the operator contract and THR-01 through THR-06.
+
+### Local validation
+
+- 15 Python unit tests passed for:
+  - strict parsing and normalization;
+  - duplicate, wildcard, unknown-field, and client-network rejection;
+  - exact client/host matching and isolation;
+  - profile delay calculations;
+  - asynchronous request, response, unmatched-client, and offline hooks.
+- Atomic CLI set, validate, list, remove, and revalidate passed against a
+  temporary rules file.
+- Python and Bash syntax checks passed.
+
+### Limitation
+
+Bandwidth profiles delay buffered HTTP messages according to body size. They
+emulate deterministic completion time but do not progressively pace packets,
+change TCP behavior, or affect non-HTTP protocols. Packet-level shaping
+requires a separately designed `tc` phase.
+
+### Next gate
+
+Deployment requires separate operator approval. Runtime validation should
+start with an empty rules file, then execute THR-01 through THR-06 on one
+CA-provisioned phone before any dashboard or bounded-capture implementation.
+
+### Step 10 deployment and runtime validation
+
+The operator approved Pi deployment and runtime validation.
+
+Pre-deployment state and rollback evidence:
+
+- managed mitmproxy mode was active with PID `4027044`;
+- no throttle rules file existed;
+- the deployed Git worktree was clean;
+- pre-deployment baseline:
+  `/home/kali/wifipumpkin3/baseline/current-20261204-142926`;
+- timestamped file backup:
+  `/home/kali/wifipumpkin3/.step10-backup-20261204-143014`;
+- hash-verified staging directory:
+  `/home/kali/wifipumpkin3/.step10-stage-20261204-143014`;
+- all 13 staged file hashes matched the local validated files.
+
+Deployment:
+
+- integrated stop removed all managed client HTTP/HTTPS/QUIC state before
+  stopping mitmproxy and WP3;
+- before-stop baseline:
+  `/home/kali/wifipumpkin3/baseline/current-20261204-143101`;
+- after-stop baseline:
+  `/home/kali/wifipumpkin3/baseline/current-20261204-143121`;
+- Pi-side Bash and Python syntax checks passed;
+- all 15 Python unit tests passed on the Pi;
+- neutral managed startup created `throttle-rules.json` as mode `0640`,
+  owned by the runtime user, with an empty rules array;
+- mitmdump PID `4091596` loaded both `wp3_diagnostic.py` and
+  `wp3_throttle.py`;
+- the initial mitmdump log contained no addon error or traceback;
+- neutral-start baseline:
+  `/home/kali/wifipumpkin3/baseline/current-20261204-143344`;
+- verifier before phone authorization reported 16 PASS, one expected
+  no-authorized-client warning and zero failures:
+  `/home/kali/wifipumpkin3/reports/wp3-verify-20261204-143438.txt`.
+
+Runtime evidence:
+
+- phone A: `172.16.0.124`;
+- phone B: `172.16.0.148`;
+- exact test host: `www.example.net`;
+- phone A authorization produced 17 PASS, zero warnings and zero failures;
+- THR-01:
+  - empty rules preserved intercepted HTTP and HTTPS;
+  - HTTP `/b1` completed in 21.853 ms;
+  - HTTPS `/b1` completed successfully;
+- THR-02:
+  - live `slow` reload required no restart;
+  - HTTP `/s1` completed in 1021.413 ms;
+  - HTTPS `/s1` completed in 1026.505 ms;
+- THR-03:
+  - replacing `slow` with `degraded` left exactly one rule;
+  - HTTPS `/d1` completed in 3028.162 ms;
+- THR-04:
+  - `offline` terminated matching HTTPS `/o1` flows with
+    `Connection killed.`;
+  - `www.iana.org` remained available;
+  - the phone browser upgraded the typed HTTP URL to HTTPS, so a distinct
+    original-port-80 offline kill remains unverified;
+  - removing the rule restored HTTPS `/r1`;
+- THR-05:
+  - phone A HTTPS `/a5` completed in 3021.858 ms under `degraded`;
+  - phone B HTTPS `/b5` completed in 22.432 ms on the same host;
+  - phone A access to another host remained unaffected;
+- THR-06:
+  - an invalid external live replacement was rejected once;
+  - the addon retained the last valid rule and `/i6` completed in
+    3026.368 ms;
+  - managed restart refused the invalid JSON with exit 1;
+  - startup rollback removed proxy-mode protection and left portal-only mode
+    safe;
+  - restoring the valid file permitted managed startup;
+  - final cleanup atomically cleared all rules.
+
+Final state:
+
+- managed mitmproxy mode is running;
+- `throttle-rules.json` is valid, mode `0640`, and contains zero rules;
+- the temporary THR-06 valid-file backup was removed;
+- the current mitmdump log contains no error or traceback;
+- no client is currently authorized after the final restart;
+- final verifier reported 16 PASS, the expected no-client warning, and zero
+  failures:
+  `/home/kali/wifipumpkin3/reports/wp3-verify-20261204-154513.txt`;
+- final-start baseline:
+  `/home/kali/wifipumpkin3/baseline/current-20261204-154333`.
+
+**Step 10 result:** Deployment passed. THR-01, THR-02, THR-03, THR-05 and
+THR-06 passed. THR-04 HTTPS termination, host isolation and recovery passed;
+original-port-80 termination remains explicitly unverified because the phone
+browser upgraded the HTTP request to HTTPS.

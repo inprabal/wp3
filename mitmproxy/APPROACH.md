@@ -439,6 +439,22 @@ around HTTP/HTTPS policy.
 - Retain protocol-specific firewall actions for diagnostics and targeted
   recovery.
 
+### Step 10: exact-client/exact-host throttle profiles — implemented locally
+
+- Add strict JSON rules with a single versioned schema.
+- Match one WP3 client IPv4 address and one exact normalized host.
+- Provide fixed `regular`, `slow`, `degraded`, and `offline` profiles.
+- Add latency before upstream requests and body-size-derived upload/download
+  completion delays without blocking unrelated flows.
+- Terminate only matching flows for the `offline` profile.
+- Refuse managed startup when the initial rules file is invalid.
+- Reload valid atomic CLI updates on the next flow.
+- Retain the last valid rules when an external live replacement is invalid.
+- Keep all throttling inactive when the rules array is empty.
+- Preserve firewall policy as the earlier isolation boundary.
+- Defer bounded content capture, the operator dashboard, and response
+  modification to separately approved phases.
+
 ## Verification gates
 
 Every phase must demonstrate:

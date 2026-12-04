@@ -10,6 +10,10 @@ LISTEN_PORT="${WP3_MITMPROXY_PORT:-8081}"
 STATE_DIR="${WP3_MITMPROXY_STATE_DIR:-$SCRIPT_DIR/.state}"
 CONF_DIR="$STATE_DIR/conf"
 DIAGNOSTIC_ADDON="$SCRIPT_DIR/addons/wp3_diagnostic.py"
+THROTTLE_ADDON="$SCRIPT_DIR/addons/wp3_throttle.py"
+THROTTLE_PROFILES="$SCRIPT_DIR/addons/wp3_profiles.py"
+THROTTLE_RULES_CLI="$SCRIPT_DIR/wp3-mitmproxy-rules.py"
+THROTTLE_RULES_FILE="$STATE_DIR/throttle-rules.json"
 PID_FILE="$STATE_DIR/mitmdump.pid"
 INFO_FILE="$STATE_DIR/current-run.env"
 START_TIMEOUT="${WP3_MITMPROXY_START_TIMEOUT:-10}"
@@ -18,6 +22,7 @@ STOP_TIMEOUT="${WP3_MITMPROXY_STOP_TIMEOUT:-10}"
 IP_BIN="${IP_BIN:-/usr/sbin/ip}"
 MITMDUMP_BIN="${MITMDUMP_BIN:-/usr/bin/mitmdump}"
 SETPRIV_BIN="${SETPRIV_BIN:-/usr/bin/setpriv}"
+PYTHON_BIN="${PYTHON_BIN:-/usr/bin/python3}"
 
 usage() {
     cat <<EOF
@@ -31,6 +36,7 @@ Environment variables:
   WP3_MITMPROXY_STATE_DIR      PID, log and capture directory
   WP3_MITMPROXY_START_TIMEOUT  Startup timeout in seconds (default: 10)
   WP3_MITMPROXY_STOP_TIMEOUT   Stop timeout in seconds (default: 10)
+  PYTHON_BIN                   Python 3 executable (default: /usr/bin/python3)
 EOF
 }
 
@@ -72,8 +78,24 @@ validate_environment() {
         echo "ERROR: setpriv executable not found: $SETPRIV_BIN" >&2
         exit 1
     }
+    [[ -x "$PYTHON_BIN" ]] || {
+        echo "ERROR: Python executable not found: $PYTHON_BIN" >&2
+        exit 1
+    }
     [[ -r "$DIAGNOSTIC_ADDON" ]] || {
         echo "ERROR: Diagnostic addon not readable: $DIAGNOSTIC_ADDON" >&2
+        exit 1
+    }
+    [[ -r "$THROTTLE_ADDON" ]] || {
+        echo "ERROR: Throttle addon not readable: $THROTTLE_ADDON" >&2
+        exit 1
+    }
+    [[ -r "$THROTTLE_PROFILES" ]] || {
+        echo "ERROR: Throttle profiles not readable: $THROTTLE_PROFILES" >&2
+        exit 1
+    }
+    [[ -r "$THROTTLE_RULES_CLI" ]] || {
+        echo "ERROR: Throttle rules CLI not readable: $THROTTLE_RULES_CLI" >&2
         exit 1
     }
     id "$RUN_USER" >/dev/null 2>&1 || {
@@ -122,6 +144,26 @@ start_proxy() {
     run_gid="$(id -g "$RUN_USER")"
     install -d -o "$RUN_USER" -g "$run_group" -m 0750 "$STATE_DIR"
     install -d -o "$RUN_USER" -g "$run_group" -m 0700 "$CONF_DIR"
+    if [[ ! -e "$THROTTLE_RULES_FILE" ]]; then
+        install -o "$RUN_USER" -g "$run_group" -m 0640 \
+            /dev/null "$THROTTLE_RULES_FILE"
+        printf '{\n  "rules": [],\n  "version": 1\n}\n' \
+            >"$THROTTLE_RULES_FILE"
+    fi
+    if [[ -L "$THROTTLE_RULES_FILE" ]] ||
+       [[ ! -f "$THROTTLE_RULES_FILE" ]]; then
+        echo "ERROR: Throttle rules path must be a regular file: $THROTTLE_RULES_FILE" >&2
+        exit 1
+    fi
+    if ! "$SETPRIV_BIN" \
+        --reuid="$run_uid" \
+        --regid="$run_gid" \
+        --init-groups \
+        "$PYTHON_BIN" "$THROTTLE_RULES_CLI" \
+        --file "$THROTTLE_RULES_FILE" validate; then
+        echo "ERROR: Refusing startup with invalid throttle rules." >&2
+        exit 1
+    fi
 
     if is_running; then
         echo "ERROR: mitmdump is already running with PID $(read_pid)." >&2
@@ -156,6 +198,8 @@ start_proxy() {
         --set block_global=false \
         -s "$DIAGNOSTIC_ADDON" \
         --set wp3_diagnostic_log="$diagnostic_file" \
+        -s "$THROTTLE_ADDON" \
+        --set wp3_throttle_rules="$THROTTLE_RULES_FILE" \
         --save-stream-file "$capture_file" \
         >"$log_file" 2>&1 &
     pid=$!
@@ -169,6 +213,7 @@ start_proxy() {
         printf 'LOG_FILE=%q\n' "$log_file"
         printf 'CAPTURE_FILE=%q\n' "$capture_file"
         printf 'DIAGNOSTIC_LOG=%q\n' "$diagnostic_file"
+        printf 'THROTTLE_RULES=%q\n' "$THROTTLE_RULES_FILE"
     } >"$INFO_FILE"
     chown "$RUN_USER:$run_group" "$INFO_FILE"
 
@@ -191,6 +236,7 @@ start_proxy() {
             echo "  Log:       $log_file"
             echo "  Capture:   $capture_file"
             echo "  Diagnostic: $diagnostic_file"
+            echo "  Throttle rules: $THROTTLE_RULES_FILE"
             echo "  Redirect:  not configured"
             return
         fi

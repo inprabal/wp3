@@ -429,6 +429,43 @@ sudo ./mitmproxy/wp3-mitmproxy-firewall.sh disable-all-clients [--apply]
 Protocol-specific actions remain available for diagnostics and targeted
 recovery.
 
+## Step 10: live per-client and per-host throttle profiles
+
+Managed startup now loads `addons/wp3_throttle.py` beside the privacy-limited
+diagnostic addon. An empty configuration changes no traffic.
+
+Rules match one exact WP3 client IPv4 address and one exact host. Four fixed
+profiles are available:
+
+- `regular`: no added delay or bandwidth ceiling;
+- `slow`: 1000 ms latency, 512 Kbit/s download, 256 Kbit/s upload;
+- `degraded`: 3000 ms latency, 128 Kbit/s download, 64 Kbit/s upload;
+- `offline`: terminate matching flows.
+
+The operator CLI is dry-run by default and atomically replaces the active
+JSON file:
+
+```bash
+python3 ./mitmproxy/wp3-mitmproxy-rules.py profiles
+python3 ./mitmproxy/wp3-mitmproxy-rules.py list
+python3 ./mitmproxy/wp3-mitmproxy-rules.py \
+  set 172.16.0.124 api.example.com slow
+python3 ./mitmproxy/wp3-mitmproxy-rules.py \
+  set 172.16.0.124 api.example.com slow --apply
+python3 ./mitmproxy/wp3-mitmproxy-rules.py \
+  remove 172.16.0.124 api.example.com --apply
+python3 ./mitmproxy/wp3-mitmproxy-rules.py clear --apply
+```
+
+Valid changes apply to the next matching flow without restarting mitmproxy.
+Startup refuses an invalid initial file. An invalid external live replacement
+is rejected while the addon retains its last valid in-memory rules.
+
+Bandwidth is emulated as deterministic body-size delay on buffered HTTP
+messages, not packet-level progressive shaping. See
+[`../THROTTLING.md`](../THROTTLING.md) for the complete contract, verification,
+limitations, and cleanup.
+
 ## Runtime files
 
 The ignored `mitmproxy/.state/` directory contains:
@@ -440,3 +477,4 @@ The ignored `mitmproxy/.state/` directory contains:
 - timestamped mitmdump logs;
 - timestamped flow captures.
 - timestamped privacy-limited HTTP diagnostic JSONL logs.
+- persistent live throttle rules in `throttle-rules.json`.

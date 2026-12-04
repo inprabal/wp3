@@ -3,8 +3,8 @@
 **Platform:** Kali Linux on Raspberry Pi  
 **Project directory:** `/home/kali/wifipumpkin3`  
 **Network namespace:** `wp3-ns`  
-**Documentation status:** Current through automatic HTTP+HTTPS mitmproxy
-validation — 4 December 2026
+**Documentation status:** Current through deployment and runtime validation
+of live per-client/per-host mitmproxy throttling — 4 December 2026
 
 ---
 
@@ -162,10 +162,12 @@ This is intended to be the central configuration for the isolation toolkit.
 | `wp3-enable-dns-outage.sh` / `wp3-disable-dns-outage.sh` | Client DNS outage injection |
 | `mitmproxy/wp3-mitmproxy-control.sh` | Starts and stops mitmproxy inside `wp3-ns` |
 | `mitmproxy/wp3-mitmproxy-mode.sh` | Manages protected per-client proxy-mode lifecycle |
+| `mitmproxy/wp3-mitmproxy-rules.py` | Atomically manages live per-client/host throttle profiles |
 | `mitmproxy/README.md` | Incremental mitmproxy integration and verification |
 | `AIRGAP_ALLOWLIST.md` | Airgap operation, verification and limitations |
 | `DOMAIN_BLOCKING.md` | Domain-block operation, verification and limitations |
 | `DNS_OUTAGE_TESTING.md` | Provider-specific and total DNS-outage testing |
+| `THROTTLING.md` | Managed HTTP/HTTPS latency, bandwidth and offline profiles |
 | `TEST_SCENARIOS.md` | Complete manual runtime scenario catalog and release subset |
 
 Managed mode binds transparent mitmproxy to `0.0.0.0:8081` inside `wp3-ns`
@@ -174,6 +176,8 @@ TCP/80 and TCP/443 redirects plus UDP/443 rejection for that client.
 Unauthorized devices remain on the HTTP captive portal. Every authorized
 phone must manually trust the WP3 mitmproxy CA for HTTPS. See
 `mitmproxy/README.md` for lifecycle, policy interaction and recovery details.
+Managed mode also loads optional exact-client/exact-host throttle profiles;
+see `THROTTLING.md`.
 
 ### 4.4 Captive portal
 

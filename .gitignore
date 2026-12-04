@@ -1,3 +1,5 @@
 /logs/
 /reports/
 /mitmproxy/.state/
+__pycache__/
+*.pyc

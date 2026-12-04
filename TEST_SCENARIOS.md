@@ -3,7 +3,8 @@
 ## Purpose
 
 This document is the manual runtime test catalog for the WP3 captive portal,
-managed mitmproxy, DNS outage, domain blocking, and airgap controls.
+managed mitmproxy, throttling, DNS outage, domain blocking, and airgap
+controls.
 
 The primary test subjects are authorized Android and iOS devices connected to
 the WP3 SSID. Use these scenarios only in the controlled test environment and
@@ -14,6 +15,7 @@ Detailed operator references:
 - [AIRGAP_ALLOWLIST.md](AIRGAP_ALLOWLIST.md)
 - [DOMAIN_BLOCKING.md](DOMAIN_BLOCKING.md)
 - [DNS_OUTAGE_TESTING.md](DNS_OUTAGE_TESTING.md)
+- [THROTTLING.md](THROTTLING.md)
 - [mitmproxy/README.md](mitmproxy/README.md)
 
 ## Coverage summary
@@ -24,6 +26,7 @@ Detailed operator references:
 | DNS outage | DNS-01 to DNS-09 | Google, Cloudflare, both, total, VPN startup, active VPN, DoH, recovery |
 | Domain blocking | DOM-01 to DOM-09 | Single/multiple domains, HTTP/HTTPS, refresh, isolation, recovery |
 | Airgap allowlist | AIR-01 to AIR-10 | Allowed/denied destinations, dependencies, HTTP/HTTPS, isolation, recovery |
+| Throttling | THR-01 to THR-06 | Named profiles, exact matching, isolation, live reload, recovery |
 | Lifecycle and rollback | LIFE-01 to LIFE-06 | Revoke, stop/start, cleanup, orphan checks, verifier |
 
 ## Environment requirements
@@ -684,6 +687,105 @@ sudo ./wp3-disable-airgap.sh
 - A unique HTTP and HTTPS request to a previously denied destination reaches
   mitmproxy.
 
+## Throttling scenarios
+
+### THR-01: Empty rules preserve the baseline
+
+**Steps:**
+
+1. Start managed mode and authorize a CA-provisioned client.
+2. Clear all throttle rules.
+3. Request unique HTTP and HTTPS paths.
+
+**Expected:**
+
+- The rules file contains an empty array.
+- Requests complete without addon-added delay.
+- Normal diagnostics and interception remain active.
+
+### THR-02: Slow profile
+
+```bash
+python3 ./mitmproxy/wp3-mitmproxy-rules.py \
+  set <client-ip> <exact-host> slow --apply
+```
+
+**Steps:**
+
+1. Record baseline completion time for a unique path.
+2. Apply `slow`.
+3. Repeat with a new unique path.
+4. Compare device time and diagnostic duration.
+
+**Expected:**
+
+- Matching requests gain at least 1000 ms before body-size delay.
+- Larger bodies take proportionally longer.
+- HTTP and HTTPS use the same profile.
+
+### THR-03: Degraded profile replacement
+
+**Steps:**
+
+1. Apply `slow`.
+2. Replace the same client/host with `degraded`.
+3. Start a new matching flow without restarting mitmproxy.
+
+**Expected:**
+
+- Exactly one rule exists for the client/host pair.
+- The next flow uses 3000 ms latency and degraded body rates.
+- No duplicate or stale `slow` rule remains.
+
+### THR-04: Offline profile
+
+**Steps:**
+
+1. Apply `offline` to one client and host.
+2. Request unique HTTP and HTTPS paths.
+3. Remove the rule and retry.
+
+**Expected:**
+
+- Matching flows terminate without a synthetic success response.
+- Wi-Fi, DNS, captive authorization, and other hosts remain available.
+- Normal access recovers immediately after atomic removal.
+
+### THR-05: Exact client and host isolation
+
+**Prerequisite:** Two authorized clients and two reachable hosts.
+
+**Steps:**
+
+1. Apply `degraded` to client A and host X.
+2. Test host X from clients A and B.
+3. Test host Y from client A.
+
+**Expected:**
+
+- Only client A to host X is degraded.
+- Client B to host X is unchanged.
+- Client A to host Y is unchanged.
+- A rule for X does not match a subdomain of X.
+
+### THR-06: Validation, live reload, and restart safety
+
+**Steps:**
+
+1. Apply a valid rule through the CLI.
+2. Confirm the next flow uses it without restart.
+3. Preserve a backup, then write invalid JSON outside the CLI.
+4. Trigger a new flow and inspect the mitmdump log.
+5. Attempt managed restart with the invalid file.
+6. Restore valid JSON and restart.
+
+**Expected:**
+
+- Live invalid content is rejected once and the last valid rules remain.
+- Managed restart refuses to start with invalid rules.
+- Restoring a valid file permits startup.
+- Clearing all rules restores a neutral baseline.
+
 ## Lifecycle and rollback scenarios
 
 ### LIFE-01: Revoke one managed client
@@ -809,3 +911,5 @@ Before tagging a release, run at minimum:
 
 For a release claiming multi-client support, also run DOM-07, AIR-08,
 LIFE-02, and LIFE-03 with two CA-provisioned devices.
+
+For a release claiming throttling support, also run THR-01 through THR-06.
