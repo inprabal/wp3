@@ -11,9 +11,11 @@ STATE_DIR="${WP3_MITMPROXY_STATE_DIR:-$SCRIPT_DIR/.state}"
 CONF_DIR="$STATE_DIR/conf"
 DIAGNOSTIC_ADDON="$SCRIPT_DIR/addons/wp3_diagnostic.py"
 THROTTLE_ADDON="$SCRIPT_DIR/addons/wp3_throttle.py"
+RESPONSE_MODIFIER_ADDON="$SCRIPT_DIR/addons/wp3_response_modifier.py"
 THROTTLE_PROFILES="$SCRIPT_DIR/addons/wp3_profiles.py"
 THROTTLE_RULES_CLI="$SCRIPT_DIR/wp3-mitmproxy-rules.py"
 THROTTLE_RULES_FILE="$STATE_DIR/throttle-rules.json"
+RULE_MODE="${WP3_MITMPROXY_RULE_MODE:-throttle}"
 PID_FILE="$STATE_DIR/mitmdump.pid"
 INFO_FILE="$STATE_DIR/current-run.env"
 START_TIMEOUT="${WP3_MITMPROXY_START_TIMEOUT:-10}"
@@ -34,6 +36,7 @@ Environment variables:
   WP3_MITMPROXY_HOST           Listen address (default: 127.0.0.1)
   WP3_MITMPROXY_PORT           Listen port (default: 8081)
   WP3_MITMPROXY_STATE_DIR      PID, log and capture directory
+  WP3_MITMPROXY_RULE_MODE      throttle, response-modifier or none
   WP3_MITMPROXY_START_TIMEOUT  Startup timeout in seconds (default: 10)
   WP3_MITMPROXY_STOP_TIMEOUT   Stop timeout in seconds (default: 10)
   PYTHON_BIN                   Python 3 executable (default: /usr/bin/python3)
@@ -57,7 +60,19 @@ validate_positive_integer() {
     fi
 }
 
+validate_rule_mode() {
+    case "$RULE_MODE" in
+        throttle|response-modifier|none)
+            ;;
+        *)
+            echo "ERROR: Unsupported WP3_MITMPROXY_RULE_MODE: $RULE_MODE" >&2
+            exit 2
+            ;;
+    esac
+}
+
 validate_environment() {
+    validate_rule_mode
     validate_positive_integer "WP3_MITMPROXY_PORT" "$LISTEN_PORT"
     if (( 10#$LISTEN_PORT > 65535 )); then
         echo "ERROR: WP3_MITMPROXY_PORT must not exceed 65535." >&2
@@ -86,18 +101,25 @@ validate_environment() {
         echo "ERROR: Diagnostic addon not readable: $DIAGNOSTIC_ADDON" >&2
         exit 1
     }
-    [[ -r "$THROTTLE_ADDON" ]] || {
-        echo "ERROR: Throttle addon not readable: $THROTTLE_ADDON" >&2
-        exit 1
-    }
-    [[ -r "$THROTTLE_PROFILES" ]] || {
-        echo "ERROR: Throttle profiles not readable: $THROTTLE_PROFILES" >&2
-        exit 1
-    }
-    [[ -r "$THROTTLE_RULES_CLI" ]] || {
-        echo "ERROR: Throttle rules CLI not readable: $THROTTLE_RULES_CLI" >&2
-        exit 1
-    }
+    if [[ "$RULE_MODE" == "throttle" ]]; then
+        [[ -r "$THROTTLE_ADDON" ]] || {
+            echo "ERROR: Throttle addon not readable: $THROTTLE_ADDON" >&2
+            exit 1
+        }
+        [[ -r "$THROTTLE_PROFILES" ]] || {
+            echo "ERROR: Throttle profiles not readable: $THROTTLE_PROFILES" >&2
+            exit 1
+        }
+        [[ -r "$THROTTLE_RULES_CLI" ]] || {
+            echo "ERROR: Throttle rules CLI not readable: $THROTTLE_RULES_CLI" >&2
+            exit 1
+        }
+    elif [[ "$RULE_MODE" == "response-modifier" ]]; then
+        [[ -r "$RESPONSE_MODIFIER_ADDON" ]] || {
+            echo "ERROR: Response modifier addon not readable: $RESPONSE_MODIFIER_ADDON" >&2
+            exit 1
+        }
+    fi
     id "$RUN_USER" >/dev/null 2>&1 || {
         echo "ERROR: Runtime user does not exist: $RUN_USER" >&2
         exit 1
@@ -137,6 +159,7 @@ remove_runtime_files() {
 start_proxy() {
     local run_group run_uid run_gid timestamp log_file capture_file
     local diagnostic_file pid elapsed
+    local -a behavior_args
 
     validate_environment
     run_group="$(id -gn "$RUN_USER")"
@@ -144,25 +167,34 @@ start_proxy() {
     run_gid="$(id -g "$RUN_USER")"
     install -d -o "$RUN_USER" -g "$run_group" -m 0750 "$STATE_DIR"
     install -d -o "$RUN_USER" -g "$run_group" -m 0700 "$CONF_DIR"
-    if [[ ! -e "$THROTTLE_RULES_FILE" ]]; then
-        install -o "$RUN_USER" -g "$run_group" -m 0640 \
-            /dev/null "$THROTTLE_RULES_FILE"
-        printf '{\n  "rules": [],\n  "version": 1\n}\n' \
-            >"$THROTTLE_RULES_FILE"
-    fi
-    if [[ -L "$THROTTLE_RULES_FILE" ]] ||
-       [[ ! -f "$THROTTLE_RULES_FILE" ]]; then
-        echo "ERROR: Throttle rules path must be a regular file: $THROTTLE_RULES_FILE" >&2
-        exit 1
-    fi
-    if ! "$SETPRIV_BIN" \
-        --reuid="$run_uid" \
-        --regid="$run_gid" \
-        --init-groups \
-        "$PYTHON_BIN" "$THROTTLE_RULES_CLI" \
-        --file "$THROTTLE_RULES_FILE" validate; then
-        echo "ERROR: Refusing startup with invalid throttle rules." >&2
-        exit 1
+    behavior_args=()
+    if [[ "$RULE_MODE" == "throttle" ]]; then
+        if [[ ! -e "$THROTTLE_RULES_FILE" ]]; then
+            install -o "$RUN_USER" -g "$run_group" -m 0640 \
+                /dev/null "$THROTTLE_RULES_FILE"
+            printf '{\n  "rules": [],\n  "version": 1\n}\n' \
+                >"$THROTTLE_RULES_FILE"
+        fi
+        if [[ -L "$THROTTLE_RULES_FILE" ]] ||
+           [[ ! -f "$THROTTLE_RULES_FILE" ]]; then
+            echo "ERROR: Throttle rules path must be a regular file: $THROTTLE_RULES_FILE" >&2
+            exit 1
+        fi
+        if ! "$SETPRIV_BIN" \
+            --reuid="$run_uid" \
+            --regid="$run_gid" \
+            --init-groups \
+            "$PYTHON_BIN" "$THROTTLE_RULES_CLI" \
+            --file "$THROTTLE_RULES_FILE" validate; then
+            echo "ERROR: Refusing startup with invalid throttle rules." >&2
+            exit 1
+        fi
+        behavior_args=(
+            -s "$THROTTLE_ADDON"
+            --set "wp3_throttle_rules=$THROTTLE_RULES_FILE"
+        )
+    elif [[ "$RULE_MODE" == "response-modifier" ]]; then
+        behavior_args=(-s "$RESPONSE_MODIFIER_ADDON")
     fi
 
     if is_running; then
@@ -198,8 +230,7 @@ start_proxy() {
         --set block_global=false \
         -s "$DIAGNOSTIC_ADDON" \
         --set wp3_diagnostic_log="$diagnostic_file" \
-        -s "$THROTTLE_ADDON" \
-        --set wp3_throttle_rules="$THROTTLE_RULES_FILE" \
+        "${behavior_args[@]}" \
         --save-stream-file "$capture_file" \
         >"$log_file" 2>&1 &
     pid=$!
@@ -213,7 +244,10 @@ start_proxy() {
         printf 'LOG_FILE=%q\n' "$log_file"
         printf 'CAPTURE_FILE=%q\n' "$capture_file"
         printf 'DIAGNOSTIC_LOG=%q\n' "$diagnostic_file"
-        printf 'THROTTLE_RULES=%q\n' "$THROTTLE_RULES_FILE"
+        printf 'RULE_MODE=%q\n' "$RULE_MODE"
+        if [[ "$RULE_MODE" == "throttle" ]]; then
+            printf 'THROTTLE_RULES=%q\n' "$THROTTLE_RULES_FILE"
+        fi
     } >"$INFO_FILE"
     chown "$RUN_USER:$run_group" "$INFO_FILE"
 
@@ -236,7 +270,10 @@ start_proxy() {
             echo "  Log:       $log_file"
             echo "  Capture:   $capture_file"
             echo "  Diagnostic: $diagnostic_file"
-            echo "  Throttle rules: $THROTTLE_RULES_FILE"
+            echo "  Behavior mode: $RULE_MODE"
+            if [[ "$RULE_MODE" == "throttle" ]]; then
+                echo "  Throttle rules: $THROTTLE_RULES_FILE"
+            fi
             echo "  Redirect:  not configured"
             return
         fi

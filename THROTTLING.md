@@ -1,5 +1,15 @@
 # WP3 Mitmproxy Throttling
 
+Throttling is loaded only when managed mode starts with:
+
+```bash
+bash ./wp3-start.sh mitmproxy throttle
+```
+
+The legacy `bash ./wp3-start.sh mitmproxy` form is equivalent. Starting with
+`response-modifier` or `none` does not load the throttle addon, and the
+existing throttle rules remain stored for a later throttle-mode start.
+
 ## Purpose
 
 WP3 throttling applies named HTTP/HTTPS network profiles to one exact client

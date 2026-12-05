@@ -1674,6 +1674,13 @@ disable_all_https() {
 
 enable_client() {
     local http_was_enabled=0 https_was_enabled=0
+    local verification_scope="${1:-global}"
+
+    if [[ "$verification_scope" != "global" &&
+          "$verification_scope" != "batch" ]]; then
+        echo "ERROR: Invalid client verification scope: $verification_scope" >&2
+        exit 2
+    fi
 
     validate_client
     validate_captive_prerequisites
@@ -1741,7 +1748,7 @@ enable_client() {
         exit 1
     fi
 
-    if ! verify_active_mode; then
+    if [[ "$verification_scope" == "global" ]] && ! verify_active_mode; then
         if (( ! https_was_enabled )); then
             "$SCRIPT_PATH" disable-https "$CLIENT" --apply || true
         fi
@@ -1832,10 +1839,14 @@ sync_clients() {
 
     while IFS= read -r client; do
         [[ -z "$client" ]] && continue
-        "$SCRIPT_PATH" enable-client "$client" --apply
+        CLIENT="$client" enable_client batch
     done < <(authorized_clients)
 
-    verify_active_mode
+    if ! verify_active_mode; then
+        "$SCRIPT_PATH" disable-all-clients --apply || true
+        echo "ERROR: Client synchronization failed and all proxy client rules were removed." >&2
+        exit 1
+    fi
     echo
     echo "Authorized-client HTTP and HTTPS rules synchronized."
 }

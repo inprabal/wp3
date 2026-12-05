@@ -3383,3 +3383,152 @@ The operator separately approved the reviewed housekeeping apply.
 
 **Step 11 result:** Deployment, Pi-side tests, reviewed dry run, approved
 apply and post-apply retention verification passed.
+
+## Step 12: Mutually exclusive behavior-mode selector
+
+**Status:** Local implementation complete; Raspberry Pi deployment and runtime
+validation pending operator approval.
+
+### Objective
+
+Allow the operator to select exactly one managed mitmproxy behavior at startup:
+
+```text
+bash ./wp3-start.sh mitmproxy throttle
+bash ./wp3-start.sh mitmproxy response-modifier
+bash ./wp3-start.sh mitmproxy none
+```
+
+The legacy `mitmproxy` command remains backward compatible and defaults to
+`throttle`.
+
+### Repository changes
+
+- `wp3-start.sh` validates and forwards the selected behavior mode.
+- `wp3-mitmproxy-mode.sh`:
+  - accepts one approved mode on start;
+  - records it in `mode-active`;
+  - refuses an in-place switch while managed mode is running;
+  - reports the active mode during status.
+- `wp3-mitmproxy-control.sh`:
+  - validates a fixed allowlist of behavior modes;
+  - loads only the selected behavior addon;
+  - validates throttle assets only for throttle mode;
+  - records `RULE_MODE` in `current-run.env`;
+  - continues loading diagnostics and full flow capture in every mode.
+- Added `addons/wp3_response_modifier.py` as an explicit no-op placeholder.
+  It does not expose rules or modify responses yet.
+- Updated current-operation, throttling and test documentation.
+
+### Local validation
+
+- Bash syntax passed for all three changed lifecycle scripts.
+- Python syntax passed for the response-modifier placeholder.
+- Invalid startup mode rejection returned exit 2 before runtime mutation.
+- The complete Python suite passed: 20 tests, zero failures.
+- Git whitespace validation passed.
+
+### Deployment gate
+
+Deployment requires an integrated stop because the current Pi process predates
+mode metadata. After checksum-verified deployment, test each mode in a separate
+stop/start cycle and require:
+
+1. exact `RULE_MODE` agreement between marker and current-run metadata;
+2. one behavior addon at most;
+3. no throttle addon in `response-modifier` or `none`;
+4. unchanged response behavior in the placeholder mode;
+5. working diagnostics and HTTP/HTTPS interception in every mode;
+6. clean refusal of an invalid mode and an in-place mode switch.
+
+No Step 12 Raspberry Pi mutation has occurred.
+
+### Deployment and two-client synchronization defect
+
+The operator approved deployment and runtime validation.
+
+- Pre-deployment state was the legacy throttle process with PID `4116201`;
+  its marker and current-run metadata predated behavior-mode recording.
+- Backup:
+  `/home/******/wifipumpkin3/.step12-backup-20261205-003607`.
+- All deployed hashes matched.
+- Remote Bash and Python syntax checks passed.
+- The Pi-side Python suite passed: 20 tests, zero failures.
+- The legacy active process was correctly reported as `throttle`.
+- The first switch to `response-modifier` stopped the legacy process and
+  loaded the placeholder, but startup synchronization found two authorized
+  clients and failed after enabling the first one.
+- Root cause: `sync-clients` called the normal single-client operation, whose
+  global equality check correctly expects every authorized client to already
+  be enabled. During a batch rebuild, that invariant cannot hold until the
+  final authorized client has been processed.
+- Startup rollback removed the first client's new rules, all client proxy
+  state, the new mitmdump process and mode protection. No partial managed mode
+  remained.
+
+Local correction:
+
+- Batch synchronization now defers only the global equality check while each
+  client receives its complete HTTP, HTTPS and QUIC rule set.
+- One global equality check remains mandatory after the complete batch.
+- A failed final check removes all client proxy rules rather than leaving
+  partial synchronization.
+- Normal portal-time single-client enablement retains its immediate global
+  equality verification.
+
+The correction requires redeployment before selector runtime validation can
+resume.
+
+### Corrected runtime validation
+
+- The firewall correction was added to the existing Step 12 backup before
+  deployment.
+- Corrected helper and tracker hashes matched after deployment.
+- Two-client synchronization succeeded for authorized clients
+  `172.16.0.148` and `172.16.0.124`.
+- `response-modifier` mode:
+  - marker and current-run metadata both reported `response-modifier`;
+  - the mitmdump command loaded `wp3_response_modifier.py`;
+  - the mitmdump command did not load `wp3_throttle.py`;
+  - diagnostics and full flow capture remained loaded;
+  - mitmproxy did not emit the placeholder's info-level load message to its
+    normal log, so the process command was used as authoritative addon-load
+    evidence;
+  - an in-place switch to `none` was refused without disturbing the active
+    PID.
+- `none` mode:
+  - marker and metadata both reported `none`;
+  - the command loaded diagnostics and capture;
+  - neither throttle nor response-modifier was loaded;
+  - two-client firewall equality verification passed.
+- `throttle` mode:
+  - marker and metadata both reported `throttle`;
+  - throttle rules metadata was present;
+  - the command loaded `wp3_throttle.py` and not the response modifier;
+  - two-client firewall equality verification passed.
+- An unregistered startup mode exited 2 before mutation and left the restored
+  throttle process active.
+
+Final active state:
+
+- behavior mode: `throttle`;
+- mitmdump PID: `69681`;
+- throttle rules: valid and empty;
+- authorized clients: `172.16.0.148` and `172.16.0.124`;
+- HTTP, HTTPS and QUIC client sets: equal and consistent.
+
+General verifier report:
+
+- `/home/******/wifipumpkin3/reports/wp3-verify-20261205-005401.txt`;
+- managed mitmproxy, firewall, AP, DHCP/DNS, portal, authorization, namespace
+  connectivity and resources passed;
+- summary: 16 PASS, zero warnings, one failure;
+- the failure was the WP3 tmux-session check, although the root-owned tmux
+  server process, WP3 process and hostapd process were all present;
+- this tmux anomaly is recorded separately and is not treated as selector
+  acceptance evidence.
+
+**Step 12 selector result:** Deployment and MODE-01 command compatibility,
+MODE-02 addon exclusivity, MODE-03 neutral mode and MODE-04 refusal behavior
+passed. The exact-host response-modification contract remains intentionally
+unimplemented.

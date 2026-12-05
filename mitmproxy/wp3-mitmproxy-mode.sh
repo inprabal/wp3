@@ -11,7 +11,8 @@ FIREWALL="$SCRIPT_DIR/wp3-mitmproxy-firewall.sh"
 CONTROL="$SCRIPT_DIR/wp3-mitmproxy-control.sh"
 
 usage() {
-    echo "Usage: sudo $(basename "$0") <start|stop|status>"
+    echo "Usage: sudo $(basename "$0") start [throttle|response-modifier|none]"
+    echo "       sudo $(basename "$0") <stop|status>"
 }
 
 require_root() {
@@ -39,21 +40,56 @@ lock_mode() {
 }
 
 mode_status() {
+    local rule_mode
+
     if [[ ! -f "$MARKER" ]]; then
         echo "WP3 mitmproxy mode is inactive."
         return 1
     fi
 
+    rule_mode="$(marker_rule_mode)"
     env WP3_MITMPROXY_HOST=0.0.0.0 "$CONTROL" status
     "$FIREWALL" verify-mode
     echo "WP3 mitmproxy mode is active."
+    echo "Behavior mode: $rule_mode"
+}
+
+validate_rule_mode() {
+    case "$1" in
+        throttle|response-modifier|none)
+            ;;
+        *)
+            echo "ERROR: Unsupported mitmproxy rule mode: $1" >&2
+            exit 2
+            ;;
+    esac
+}
+
+marker_rule_mode() {
+    local line
+
+    line="$(grep -E '^RULE_MODE=(throttle|response-modifier|none)$' \
+        "$MARKER" 2>/dev/null || true)"
+    if [[ -n "$line" ]]; then
+        printf '%s\n' "${line#RULE_MODE=}"
+    else
+        printf '%s\n' "throttle"
+    fi
 }
 
 start_mode() {
+    local rule_mode="${1:-throttle}"
+
+    validate_rule_mode "$rule_mode"
     prepare_state_dir
     lock_mode
 
     if [[ -f "$MARKER" ]]; then
+        if [[ "$(marker_rule_mode)" != "$rule_mode" ]]; then
+            echo "ERROR: Managed mitmproxy is already active with behavior mode $(marker_rule_mode)." >&2
+            echo "Stop it before switching to $rule_mode." >&2
+            exit 1
+        fi
         mode_status
         return
     fi
@@ -67,12 +103,16 @@ start_mode() {
 
     # Keep the parent lock while preventing the long-lived mitmdump child from
     # inheriting it through the controller.
-    if ! env WP3_MITMPROXY_HOST=0.0.0.0 "$CONTROL" start 9>&-; then
+    if ! env WP3_MITMPROXY_HOST=0.0.0.0 \
+        WP3_MITMPROXY_RULE_MODE="$rule_mode" \
+        "$CONTROL" start 9>&-; then
         "$FIREWALL" unprepare-mode --apply || true
         exit 1
     fi
 
-    install -o root -g root -m 0644 /dev/null "$MARKER"
+    printf 'RULE_MODE=%s\n' "$rule_mode" >"$MARKER"
+    chown root:root "$MARKER"
+    chmod 0644 "$MARKER"
     if ! "$FIREWALL" sync-clients --apply; then
         rm -f -- "$MARKER"
         "$FIREWALL" disable-all-clients --apply || true
@@ -100,12 +140,24 @@ require_root "${1:-status}"
 
 case "${1:-}" in
     start)
-        start_mode
+        if [[ $# -gt 2 ]]; then
+            usage >&2
+            exit 2
+        fi
+        start_mode "${2:-throttle}"
         ;;
     stop)
+        if [[ $# -ne 1 ]]; then
+            usage >&2
+            exit 2
+        fi
         stop_mode
         ;;
     status)
+        if [[ $# -ne 1 ]]; then
+            usage >&2
+            exit 2
+        fi
         mode_status
         ;;
     help|-h|--help)

@@ -8,14 +8,25 @@ ROOT="/home/kali/wifipumpkin3"
 NS="wp3-ns"
 LOGDIR="/var/log/wp3"
 PROXY_MODE="portal"
+PROXY_RULE_MODE="none"
 PROXY_MODE_HELPER="$ROOT/mitmproxy/wp3-mitmproxy-mode.sh"
 
-if [[ $# -gt 1 ]] || [[ $# -eq 1 && "$1" != "mitmproxy" ]]; then
-    echo "Usage: bash $0 [mitmproxy]"
+if [[ $# -gt 2 ]] || [[ $# -ge 1 && "$1" != "mitmproxy" ]]; then
+    echo "Usage: bash $0 [mitmproxy [throttle|response-modifier|none]]"
     exit 2
 fi
 if [[ "${1:-}" == "mitmproxy" ]]; then
     PROXY_MODE="mitmproxy"
+    PROXY_RULE_MODE="${2:-throttle}"
+    case "$PROXY_RULE_MODE" in
+        throttle|response-modifier|none)
+            ;;
+        *)
+            echo "ERROR: Unsupported mitmproxy rule mode: $PROXY_RULE_MODE" >&2
+            echo "Usage: bash $0 [mitmproxy [throttle|response-modifier|none]]" >&2
+            exit 2
+            ;;
+    esac
 fi
 
 if [[ $EUID -eq 0 ]]; then
@@ -143,7 +154,8 @@ sleep 3
 if [[ "$PROXY_MODE" == "mitmproxy" ]]; then
     echo
     echo "Starting protected per-client HTTP+HTTPS mitmproxy mode..."
-    if ! sudo "$PROXY_MODE_HELPER" start; then
+    echo "Behavior mode: $PROXY_RULE_MODE"
+    if ! sudo "$PROXY_MODE_HELPER" start "$PROXY_RULE_MODE"; then
         echo "ERROR: mitmproxy mode failed to start."
         echo "Captive portal services remain in safe portal-only mode."
         exit 1
@@ -173,4 +185,7 @@ capture "AFTER START"
 echo
 echo "WP3 startup and firewall initialization completed."
 echo "Mode: $PROXY_MODE"
+if [[ "$PROXY_MODE" == "mitmproxy" ]]; then
+    echo "Behavior mode: $PROXY_RULE_MODE"
+fi
 echo "Host isolation infrastructure was not modified."

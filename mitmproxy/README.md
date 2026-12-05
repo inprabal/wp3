@@ -16,8 +16,26 @@ The complete manual runtime catalog and release acceptance subset are in
 The normal managed command is:
 
 ```bash
-bash ./wp3-start.sh mitmproxy
+bash ./wp3-start.sh mitmproxy throttle
 ```
+
+The behavior mode is mutually exclusive:
+
+```bash
+bash ./wp3-start.sh mitmproxy throttle
+bash ./wp3-start.sh mitmproxy response-modifier
+bash ./wp3-start.sh mitmproxy none
+```
+
+- `throttle` loads `wp3_throttle.py` and the validated throttle rules.
+- `response-modifier` loads the registered response-modifier placeholder.
+  The placeholder intentionally leaves responses unchanged until its
+  exact-host rule contract is implemented.
+- `none` loads no behavior-changing addon.
+
+The privacy-limited diagnostic addon and normal flow capture remain active in
+all three modes. The legacy `bash ./wp3-start.sh mitmproxy` command defaults to
+`throttle`. Stop the managed stack before switching behavior modes.
 
 Mitmproxy listens on `0.0.0.0:8081` behind `WP3_MITM_INPUT`. Each successful
 portal authorization automatically enables transparent TCP/80 and TCP/443
@@ -431,8 +449,9 @@ recovery.
 
 ## Step 10: live per-client and per-host throttle profiles
 
-Managed startup now loads `addons/wp3_throttle.py` beside the privacy-limited
-diagnostic addon. An empty configuration changes no traffic.
+Managed startup loads `addons/wp3_throttle.py` beside the privacy-limited
+diagnostic addon when `throttle` behavior mode is selected. An empty
+configuration changes no traffic.
 
 Rules match one exact WP3 client IPv4 address and one exact host. Four fixed
 profiles are available:

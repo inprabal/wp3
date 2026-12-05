@@ -27,6 +27,7 @@ Detailed operator references:
 | Domain blocking | DOM-01 to DOM-09 | Single/multiple domains, HTTP/HTTPS, refresh, isolation, recovery |
 | Airgap allowlist | AIR-01 to AIR-10 | Allowed/denied destinations, dependencies, HTTP/HTTPS, isolation, recovery |
 | Throttling | THR-01 to THR-06 | Named profiles, exact matching, isolation, live reload, recovery |
+| Behavior selection | MODE-01 to MODE-04 | Default, throttle, response placeholder, neutral mode, switching |
 | Lifecycle and rollback | LIFE-01 to LIFE-06 | Revoke, stop/start, cleanup, orphan checks, verifier |
 | Housekeeping | HSK-01 to HSK-05 | Dry run, active-run protection, retention, refusal paths, backups |
 
@@ -82,8 +83,11 @@ bash ./wp3-start.sh
 
 ```bash
 cd /home/kali/wifipumpkin3
-bash ./wp3-start.sh mitmproxy
+bash ./wp3-start.sh mitmproxy throttle
 ```
+
+The legacy command without `throttle` remains equivalent. Selector-specific
+tests may instead start `response-modifier` or `none`.
 
 ### Find the client IP
 
@@ -687,6 +691,60 @@ sudo ./wp3-disable-airgap.sh
 - No dispatcher jump remains.
 - A unique HTTP and HTTPS request to a previously denied destination reaches
   mitmproxy.
+
+## Behavior-mode selection scenarios
+
+Each scenario requires a complete managed stop before starting the next mode.
+
+### MODE-01: Legacy default and explicit throttle
+
+1. Start with `bash ./wp3-start.sh mitmproxy`.
+2. Confirm status and `current-run.env` report `throttle`.
+3. Stop, then start with `bash ./wp3-start.sh mitmproxy throttle`.
+
+**Expected:** Both forms load the throttle addon and produce the same managed
+runtime state.
+
+### MODE-02: Response-modifier placeholder
+
+Start with:
+
+```bash
+bash ./wp3-start.sh mitmproxy response-modifier
+```
+
+**Expected:**
+
+- Status and runtime metadata report `response-modifier`.
+- The response-modifier placeholder loads without the throttle addon.
+- HTTP and HTTPS responses remain unchanged.
+- Diagnostics and full flow capture remain active.
+
+### MODE-03: Neutral behavior mode
+
+Start with:
+
+```bash
+bash ./wp3-start.sh mitmproxy none
+```
+
+**Expected:**
+
+- Status and runtime metadata report `none`.
+- Neither throttle nor response-modifier is loaded.
+- Interception, diagnostics and flow capture remain active.
+
+### MODE-04: Invalid and in-place switch refusal
+
+1. Attempt startup with an unregistered mode.
+2. Start one valid behavior mode.
+3. Invoke the managed helper with a different mode without stopping.
+
+**Expected:**
+
+- The unregistered mode exits 2 before runtime mutation.
+- The active-mode switch is refused.
+- The original process, behavior mode and firewall state remain consistent.
 
 ## Throttling scenarios
 

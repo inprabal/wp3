@@ -297,9 +297,13 @@ The current startup procedure requires:
 4. Wait until the AP starts.
 5. Detach using Ctrl+B followed by D.( or sudo tmux detach-client -s wp3)
 
-Use `bash ~/wifipumpkin3/wp3-start.sh mitmproxy` for managed per-client HTTP
-and HTTPS proxy mode. No client IP is supplied at startup; each successful
-portal authorization atomically adds that client's TCP/80, TCP/443, INPUT and
+Use `bash ~/wifipumpkin3/wp3-start.sh mitmproxy throttle` for managed
+per-client HTTP and HTTPS proxy mode with throttling. The shorter legacy form
+`bash ~/wifipumpkin3/wp3-start.sh mitmproxy` still defaults to `throttle`.
+Use `response-modifier` to load the registered response-modifier placeholder,
+or `none` to run interception and diagnostics without a behavior addon. No
+client IP is supplied at startup; each successful portal authorization
+atomically adds that client's TCP/80, TCP/443, INPUT and
 UDP/443 fallback rules. Phones must trust the WP3 mitmproxy CA before HTTPS
 testing.
 6. Allow the startup script to resume.
