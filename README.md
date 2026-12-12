@@ -135,7 +135,11 @@ This is intended to be the central configuration for the isolation toolkit.
 | `wp3-wifi-inventory.sh` | Read-only Wi-Fi chipset, mode, channel, power, signal and Raspberry Pi health inventory |
 | `wp3-arp-table.sh` | Read-only neighbor, associated-station, DHCP lease and authorized-client address report |
 | `wp3-configure-dhcp.sh` | Network conflict checks and DHCP configuration |
+| `wp3-provision-fixed-network.sh` | Idempotently synchronizes the supported fixed WP3 application profile and dnsmasq network |
+| `wp3-bootstrap-kali.sh` | Bootstraps packages and host prerequisites on a fresh Kali installation |
+| `wp3-install-fixed-deployment.sh` | Dry-run-first clean-install orchestrator for the fixed deployment |
 | `wp3-audit.sh` | Broader system and network audit |
+| `FRESH_KALI_INSTALL.md` | End-to-end clean-machine installation and validation procedure |
 | `CHEAT_SHEET.md` | Concise operator command reference for routine lifecycle, clients, policies, verification and recovery |
 
 ### 4.2 Network isolation
@@ -145,6 +149,7 @@ This is intended to be the central configuration for the isolation toolkit.
 | `wp3-isolation.conf` | Central isolation configuration |
 | `wp3-isolation-preflight.sh` | Checks prerequisites before isolation setup |
 | `wp3-isolation-setup.sh` | Creates namespace, virtual links, routes and isolation infrastructure |
+| `wp3-interface-handoff.sh` | Safely moves the dedicated AP interface into or out of the namespace |
 | `wp3-isolation-rollback.sh` | Reverses isolation setup and restores previous state |
 | `ISOLATION_ROLLBACK_REBUILD_RUNBOOK.md` | End-to-end operator procedure for safe rollback and captive portal rebuild |
 
@@ -288,16 +293,92 @@ sudo ./wp3-arp-table.sh \
 | `wp3-core-20261120.patch` | Changes to installed WP3 Python source |
 | `wp3-core-20261120.patch.sha256` | Patch integrity checksum |
 
-The core patch is separate from the operational scripts. On a fresh system,
-use this order:
+The core patch is separate from the operational scripts. Two installation
+layers currently support the established `172.16.0.0/24` deployment:
 
-1. Install WiFi-Pumpkin3.
-2. Validate and apply `wp3-core-20261120.patch`.
-3. Apply `wp3-config-80211n-20261129.patch` when the target adapter requires
-   the documented 802.11n configuration.
-4. Install the captive portal authorization helper and sudoers rule.
-5. Configure the namespace, DNS and firewall.
-6. Start WP3 and the captive portal.
+- `wp3-bootstrap-kali.sh` starts from a fresh Kali installation, installs the
+  Kali `wifipumpkin3` package and supporting packages, configures host
+  prerequisites and invokes the deployment installer.
+- `wp3-install-fixed-deployment.sh` reconciles an already installed WP3
+  package, patches it and provisions WP3-specific configuration.
+
+Both require this repository to have already been copied to
+`/home/kali/wifipumpkin3`.
+
+### Fresh Kali installation
+
+Preview package, host and WP3 deployment work:
+
+```bash
+cd /home/kali/wifipumpkin3
+sudo ./wp3-bootstrap-kali.sh
+```
+
+Install packages, disable the host-level hostapd/dnsmasq services, enable
+IPv4 forwarding and provision WP3:
+
+```bash
+sudo ./wp3-bootstrap-kali.sh --apply
+```
+
+Include isolation and the separately confirmed wireless handoff:
+
+```bash
+sudo ./wp3-bootstrap-kali.sh \
+  --apply \
+  --with-isolation \
+  --attach-interface
+```
+
+The bootstrap uses Kali APT for WiFi-Pumpkin3. It does not clone or download
+this repository. Package installation, network isolation and interface
+movement remain visible stages; interface movement retains its own exact
+confirmation.
+
+On success, `/var/lib/wp3-isolation/bootstrap.state` records the Kali
+version, installed WP3 package version, repository path and repository commit.
+
+### Existing WP3 installation
+
+Preview all software and configuration work without changing the system:
+
+```bash
+sudo ./wp3-install-fixed-deployment.sh
+```
+
+Apply the core/configuration patches, initialize the Kali-user WP3
+configuration when absent, synchronize the active and packaged WP3 network
+sections, generate and validate `/etc/wp3/dnsmasq.conf`, and install the
+portal authorizer:
+
+```bash
+sudo ./wp3-install-fixed-deployment.sh --apply
+```
+
+Include interactive Stage 1 isolation setup:
+
+```bash
+sudo ./wp3-install-fixed-deployment.sh --with-isolation
+sudo ./wp3-install-fixed-deployment.sh --apply --with-isolation
+```
+
+Include the separately confirmed wireless-interface handoff:
+
+```bash
+sudo ./wp3-install-fixed-deployment.sh \
+  --apply \
+  --with-isolation \
+  --attach-interface
+```
+
+The installer never starts WP3 or the captive portal. Each network-mutating
+stage retains its own explicit confirmation. Run `wp3-start.sh` as `kali`
+only after installation, isolation, and interface handoff succeed.
+
+The installer is idempotent for already-applied patches and already-created
+configuration. Modified WP3 and dnsmasq files receive timestamped backups.
+It deliberately fails when patch target contents are neither clean nor
+recognized as already patched.
 
 Install the authorizer after applying the core patch and before starting the
 captive portal:
@@ -923,8 +1004,8 @@ The script explicitly avoids starting or stopping WP3, modifying network configu
 |---|---|
 | Wireless interface | `wlan2` |
 | Planned AP subnet | `172.16.0.0/24` |
-| WP3 application configuration | `/root/.config/wifipumpkin3/config/app/config.ini` |
-| Proxy configuration | `/root/.config/wifipumpkin3/config/app/pumpkinproxy.ini` |
+| WP3 application configuration | `/home/kali/.config/wifipumpkin3/config/app/config.ini` |
+| Proxy configuration | `/home/kali/.config/wifipumpkin3/config/app/pumpkinproxy.ini` |
 | Installed WP3 source | `/usr/lib/python3/dist-packages/wifipumpkin3` |
 | Report directory | Disabled by default |
 

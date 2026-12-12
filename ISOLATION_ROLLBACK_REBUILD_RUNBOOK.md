@@ -55,6 +55,35 @@ completed state file.
 - Record command output and exact timestamps.
 - Keep host console access available in case network connectivity changes.
 
+## Automation and manual-action boundary
+
+### Preconditions before rollback
+
+1. Use console or management access independent of `wlan2`.
+2. Run `wp3-stop.sh` as `kali` and confirm no WP3 processes remain.
+3. Remove optional airgap, domain-block and DNS-outage policies.
+4. Return `wlan2` with `wp3-interface-handoff.sh detach --apply`.
+5. Run rollback in dry-run mode and review every resource.
+
+### Manual confirmations
+
+- approve isolation rollback with the exact rollback confirmation;
+- approve namespace recreation with `CREATE-WP3-NAMESPACE`;
+- approve wireless movement with `MOVE-WP3-INTERFACE`;
+- start WP3 manually in tmux by entering `start`.
+
+### Postconditions after rebuild
+
+1. `setup.state` and `interface.state` exist with mode `0600`.
+2. `wlan2` exists only inside `wp3-ns`.
+3. The active profile contains SSID `Zimperium-WP3-Lab`, static AP mode,
+   external dnsmasq mode and non-proxy defaults.
+4. WP3 assigns `172.16.0.1/24` to `wlan2`.
+5. dnsmasq, portal, firewall and authorization checks pass.
+6. A real client completes DHCP, captive redirect and authorization.
+
+Script success alone is not completion; the real-client checks remain manual.
+
 ## Hard stop conditions
 
 Stop the procedure and investigate if any of these occur:
@@ -495,12 +524,20 @@ At this point, `wlan2` remains on the host by design.
 
 ## Phase 8: Move `wlan2` into `wp3-ns`
 
-The current scripts have an ownership gap:
+`wp3-isolation-setup.sh` deliberately does not move `wlan2`, while
+`wp3-start.sh` requires it inside `wp3-ns`. The separately confirmed
+`wp3-interface-handoff.sh` owns this transition and records whether
+NetworkManager previously managed the interface.
 
-- `wp3-isolation-setup.sh` deliberately does not move `wlan2`.
-- `wp3-start.sh` requires `wlan2` to already exist inside `wp3-ns`.
+Before a later isolation rollback, return the interface first:
 
-This transition is therefore an explicit operator step.
+```bash
+sudo ./wp3-interface-handoff.sh detach
+sudo ./wp3-interface-handoff.sh detach --apply
+```
+
+Isolation rollback refuses to continue while the recorded interface handoff
+is active.
 
 ### 8.1 Confirm `wlan2` is not an active host uplink
 
@@ -522,23 +559,24 @@ nmcli -f GENERAL.DEVICE,GENERAL.STATE,GENERAL.CONNECTION \
   device show wlan2
 ```
 
-If NetworkManager is actively controlling or connecting `wlan2`, disconnect
-it and mark it unmanaged for the WP3 session:
+Preview the complete transition:
 
 ```bash
-sudo nmcli device disconnect wlan2 || true
-sudo nmcli device set wlan2 managed no
+sudo ./wp3-interface-handoff.sh attach
 ```
 
-Do not modify `eth0` or `wlan0`.
+The helper refuses to move the configured uplink, any protected interface or
+an interface carrying a default route.
 
 ### 8.3 Move the interface
 
 ```bash
-sudo ip link set wlan2 down
-sudo ip link set wlan2 netns wp3-ns
-sudo ip netns exec wp3-ns ip link set wlan2 up
+sudo ./wp3-interface-handoff.sh attach --apply
 ```
+
+Type the exact confirmation displayed by the helper. It releases `wlan2`
+from NetworkManager when available, moves it into `wp3-ns`, verifies it with
+`iw`, and writes `/var/lib/wp3-isolation/interface.state`.
 
 ### 8.4 Verify interface ownership
 
@@ -574,6 +612,20 @@ enable_hostapd_config=true
 wmm_enabled=1
 hw_mode=g
 ieee80211n=1 #Whether IEEE 802.11n (HT) is enabled
+```
+
+Required access-point settings:
+
+```ini
+ssid=Zimperium-WP3-Lab
+interface=wlan2
+channel=11
+enable_security=false
+pydhcp_server=false
+pydns_server=false
+dhcpd_server=false
+enable_hostapd_config=true
+status_ap=false
 ```
 
 Expected non-proxy test settings:

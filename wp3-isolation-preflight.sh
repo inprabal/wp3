@@ -499,9 +499,11 @@ printf '\n'
 if [[ "$FAIL_COUNT" -eq 0 ]]; then
     printf '[RESULT] PRELIMINARY PREFLIGHT PASSED\n'
     printf 'Warnings must be reviewed before setup.\n'
+    RESULT=0
 else
     printf '[RESULT] PREFLIGHT FAILED\n'
     printf 'Resolve failures before considering setup.\n'
+    RESULT=1
 fi
 
 printf '\n'
@@ -512,3 +514,5 @@ printf '%s\n' "- No firewall rules were modified."
 printf '%s\n' "- No Docker containers were stopped."
 printf '%s\n' "- No WP3 service was started."
 printf '%s\n' "======================================================"
+
+exit "$RESULT"

@@ -18,7 +18,8 @@ set -Eeuo pipefail
 umask 077
 export LC_ALL=C
 
-CONFIG="./wp3-isolation.conf"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+CONFIG="$SCRIPT_DIR/wp3-isolation.conf"
 APPLY=0
 
 usage() {

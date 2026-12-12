@@ -10,15 +10,15 @@
 #   sudo ./wp3-audit.sh \
 #     --iface wlan2 \
 #     --ap-cidr 172.16.0.0/24 \
-#     --config /root/.config/wifipumpkin3/config/app/config.ini
+#     --config /home/kali/.config/wifipumpkin3/config/app/config.ini
 #
 set -u
 export LC_ALL=C
 
 IFACE="wlan2"
 AP_CIDR="172.16.0.0/24"
-CONFIG="/root/.config/wifipumpkin3/config/app/config.ini"
-PROXY_CONFIG="/root/.config/wifipumpkin3/config/app/pumpkinproxy.ini"
+CONFIG="/home/kali/.config/wifipumpkin3/config/app/config.ini"
+PROXY_CONFIG="/home/kali/.config/wifipumpkin3/config/app/pumpkinproxy.ini"
 WP3_ROOT="/usr/lib/python3/dist-packages/wifipumpkin3"
 OUTDIR=""
 

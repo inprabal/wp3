@@ -74,18 +74,18 @@ Selected current values:
 
 | Field | Current value |
 |---|---|
-| ssid | WiFi Pumpkin 3 |
+| ssid | Zimperium-WP3-Lab |
 | bssid | BC:F6:85:03:36:5B |
 | channel | 11 |
 | ap_max_inactivity | 3600 |
 | checkConnectionWifi | true |
 | check_support_ap_mode | true |
-| pydhcp_server | true |
-| pydns_server | true |
+| pydhcp_server | false |
+| pydns_server | false |
 | dhcpd_server | false |
-| enable_hostapd_config | false |
+| enable_hostapd_config | true |
 | enable_security | false |
-| interface | None |
+| interface | wlan2 |
 | interface_net | @Invalid() |
 | persistNetwokManager | true |
 | status_ap | false |
@@ -121,7 +121,7 @@ The selected AP mode is consumed by WP3. The startup script launches WP3 but doe
 | Module | Current value |
 |---|---|
 | responder | false |
-| sniffkin3 | true |
+| sniffkin3 | false |
 
 `[proxy_plugins]`
 
@@ -129,9 +129,9 @@ The selected AP mode is consumed by WP3. The startup script launches WP3 but doe
 |---|---|
 | captiveflask | false |
 | evilqr3 | false |
-| noproxy | false |
+| noproxy | true |
 | phishkin3 | false |
-| pumpkinproxy | true |
+| pumpkinproxy | false |
 
 `[mana]`
 

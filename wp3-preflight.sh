@@ -49,10 +49,10 @@ get_conf() {
 
 WP3="/usr/lib/python3/dist-packages/wifipumpkin3"
 BIN="/usr/bin/wifipumpkin3"
-CONF="/root/.config/wifipumpkin3/config/app/config.ini"
-PROXY="/root/.config/wifipumpkin3/config/app/pumpkinproxy.ini"
-DNSZONE="/root/.config/wifipumpkin3/config/app/dns_hosts.ini"
-HOSTAPD="/root/.config/wifipumpkin3/config/hostapd/hostapd.conf"
+CONF="/home/kali/.config/wifipumpkin3/config/app/config.ini"
+PROXY="/home/kali/.config/wifipumpkin3/config/app/pumpkinproxy.ini"
+DNSZONE="/home/kali/.config/wifipumpkin3/config/app/dns_hosts.ini"
+HOSTAPD="/home/kali/.config/wifipumpkin3/config/hostapd/hostapd.conf"
 
 echo "=========================================="
 echo " WiFi-Pumpkin3 Pre-flight Verification"

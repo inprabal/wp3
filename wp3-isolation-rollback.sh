@@ -41,6 +41,7 @@ source "$CONFIG"
 : "${WP3_STATE_DIR:?Missing WP3_STATE_DIR in configuration}"
 
 STATE_FILE="$WP3_STATE_DIR/setup.state"
+INTERFACE_STATE_FILE="$WP3_STATE_DIR/interface.state"
 
 IP="$(command -v ip)" || { echo "ERROR: ip command not found"; exit 1; }
 IPT="$(command -v iptables-legacy || command -v iptables)" ||
@@ -71,6 +72,14 @@ echo
 if [[ ! -f "$STATE_FILE" ]]; then
     echo "ERROR: Completed setup state file not found."
     echo "No changes made. This script cannot recover an interrupted setup."
+    exit 1
+fi
+
+if [[ -f "$INTERFACE_STATE_FILE" ]]; then
+    echo "ERROR: Wireless interface handoff is still recorded."
+    echo "Return it before isolation rollback:"
+    echo "  sudo $SCRIPT_DIR/wp3-interface-handoff.sh detach --apply"
+    echo "No changes made."
     exit 1
 fi
 
