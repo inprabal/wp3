@@ -129,11 +129,14 @@ This is intended to be the central configuration for the isolation toolkit.
 
 ### 4.1 Preparation and configuration
 
-| Script | Responsibility |
+| File | Responsibility |
 |---|---|
 | `wp3-preflight.sh` | Preliminary system and interface readiness checks |
+| `wp3-wifi-inventory.sh` | Read-only Wi-Fi chipset, mode, channel, power, signal and Raspberry Pi health inventory |
+| `wp3-arp-table.sh` | Read-only neighbor, associated-station, DHCP lease and authorized-client address report |
 | `wp3-configure-dhcp.sh` | Network conflict checks and DHCP configuration |
 | `wp3-audit.sh` | Broader system and network audit |
+| `CHEAT_SHEET.md` | Concise operator command reference for routine lifecycle, clients, policies, verification and recovery |
 
 ### 4.2 Network isolation
 
@@ -155,6 +158,7 @@ This is intended to be the central configuration for the isolation toolkit.
 | `wp3-authorize.sh` | Adds client authorization |
 | `wp3-install-portal-authorizer.sh` | Installs the authorization helper and its validated sudoers rule |
 | `wp3-revoke.sh` | Removes client authorization |
+| `wp3-clear-authorizations.sh` | Removes all client proxy state and authorization |
 | `wp3-captive-firewall.sh` | Captive HTTP redirection rules |
 | `wp3-portal-firewall.sh` | Explicit portal access rules |
 | `wp3-enable-airgap.sh` / `wp3-disable-airgap.sh` | Forwarded and proxied airgap allowlist |
@@ -179,6 +183,60 @@ phone must manually trust the WP3 mitmproxy CA for HTTPS. See
 Managed mode also loads optional exact-client/exact-host throttle profiles;
 see `THROTTLING.md`.
 
+#### Install the public mitmproxy CA on a dedicated test bed
+
+Installing the public WP3 mitmproxy CA in the Kali/Debian trust store allows
+command-line tools and other compatible applications to validate intercepted
+HTTPS without passing `--cacert` for every request. This trust is host-wide,
+not limited to a network namespace. Use it only on a dedicated, controlled
+test system, and never install a CA file containing private-key material.
+
+From the `wifipumpkin3` repository:
+
+```bash
+CA_CERT="$HOME/wifipumpkin3/mitmproxy/.state/conf/mitmproxy-ca-cert.cer"
+
+openssl x509 -in "$CA_CERT" \
+  -noout \
+  -subject \
+  -issuer \
+  -fingerprint \
+  -sha256
+
+if grep -q 'PRIVATE KEY' "$CA_CERT"; then
+  echo "ERROR: Refusing to install a file containing private-key material" >&2
+  exit 1
+fi
+
+sudo install \
+  -o root \
+  -g root \
+  -m 0644 \
+  "$CA_CERT" \
+  /usr/local/share/ca-certificates/wp3-mitmproxy-ca.crt
+
+sudo update-ca-certificates
+```
+
+Validate trusted HTTPS interception from the isolated client namespace:
+
+```bash
+sudo ip netns exec bcap-attacker-ns \
+  curl \
+  --interface wlan1 \
+  --ipv4 \
+  --fail \
+  --location \
+  https://www.example.com/
+```
+
+Remove the host-wide trust when it is no longer required:
+
+```bash
+sudo rm -f /usr/local/share/ca-certificates/wp3-mitmproxy-ca.crt
+sudo update-ca-certificates
+```
+
 ### 4.4 Captive portal
 
 | File | Responsibility |
@@ -196,6 +254,32 @@ see `THROTTLING.md`.
 | `wp3-capture-baseline.sh` | Captures diagnostic snapshots |
 | `wp3-housekeeping.sh` | Dry-run-first retention for completed proxy runs, verifier reports and baselines |
 | `HOUSEKEEPING.md` | Housekeeping policy, operation, safety boundaries and recovery |
+
+Run the Wi-Fi inventory with `sudo ./wp3-wifi-inventory.sh`. It inspects
+wireless interfaces on the host and in named network namespaces, including
+`wp3-ns`, without changing interface modes or channels. Use `--interface wlan2`
+to select one interface, `--namespace host` or `--namespace wp3-ns` to limit
+the namespace scope, `--select` to enter both values interactively, and
+`--output reports/wifi-inventory.txt` to retain a report. AP and monitor
+results are driver-advertised capabilities; packet injection is intentionally
+not tested.
+
+Run the read-only client address report with:
+
+```bash
+sudo ./wp3-arp-table.sh
+```
+
+It combines the `wlan2` IPv4 neighbor table, associated Wi-Fi station MAC
+addresses, dnsmasq leases and IP-based `WP3_AUTH` entries. Override the
+defaults when required:
+
+```bash
+sudo ./wp3-arp-table.sh \
+  --namespace wp3-ns \
+  --interface wlan2 \
+  --lease-file /var/lib/misc/dnsmasq.leases
+```
 
 ### 4.6 Core software patch
 
@@ -379,6 +463,34 @@ The authorization scripts operate on that chain:
 
 Managed mode verifies exact equality among authorized, HTTP redirect/accept,
 HTTPS redirect/accept and QUIC-reject client sets.
+
+### Revoking client authorization
+
+Revoke one client by supplying its address from the WP3 DHCP pool
+(`172.16.0.100` through `172.16.0.150`):
+
+```bash
+cd /home/kali/wifipumpkin3
+sudo ./wp3-revoke.sh 172.16.0.105
+```
+
+The revoke helper removes the client's managed mitmproxy HTTP, HTTPS and QUIC
+rules when present, then removes its Internet authorization and captive-portal
+bypass. The client must complete the captive portal again.
+
+Revoke every authorized client with:
+
+```bash
+cd /home/kali/wifipumpkin3
+sudo ./wp3-clear-authorizations.sh
+sudo ./mitmproxy/wp3-mitmproxy-firewall.sh verify-mode
+```
+
+The clear-all helper is safe in portal-only and managed mitmproxy modes. When
+proxy state exists, it first removes every managed HTTP, HTTPS and QUIC client
+rule under the proxy lifecycle lock. It then removes all Internet
+authorization and captive-portal bypass rules. In managed mode, successful
+verification reports `WP3 mitmproxy firewall mode is active and consistent.`
 
 ---
 
