@@ -1,9 +1,13 @@
 #!/bin/bash
 set -euo pipefail
 
-NS="wp3-ns"
-AP="wlan2"
-AP_IP="172.16.0.1"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=wp3-network-config.sh
+source "$SCRIPT_DIR/wp3-network-config.sh"
+
+NS="$WP3_NETNS"
+AP="$WP3_INTERFACE"
+AP_IP="$WP3_GATEWAY"
 
 echo "Configuring WP3 DHCP/DNS firewall permissions..."
 
@@ -30,11 +34,11 @@ echo "DHCP/DNS firewall permissions configured."
 # Allow upstream DNS replies arriving from the host transit link.
 for DNS_SERVER in 1.1.1.1 8.8.8.8; do
     ip netns exec "$NS" iptables -C INPUT \
-        -i veth-wp3-ns -d 169.254.250.2 \
+        -i "$VETH_NS" -d "$TRANSIT_NS_IP" \
         -s "$DNS_SERVER" -p udp --sport 53 \
         -m conntrack --ctstate ESTABLISHED -j ACCEPT 2>/dev/null ||
     ip netns exec "$NS" iptables -I INPUT 3 \
-        -i veth-wp3-ns -d 169.254.250.2 \
+        -i "$VETH_NS" -d "$TRANSIT_NS_IP" \
         -s "$DNS_SERVER" -p udp --sport 53 \
         -m conntrack --ctstate ESTABLISHED -j ACCEPT
 done

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import sys
 import types
 import unittest
@@ -10,6 +11,7 @@ from unittest.mock import AsyncMock, Mock
 
 MITMPROXY_DIR = Path(__file__).resolve().parents[1]
 ADDON_DIR = MITMPROXY_DIR / "addons"
+os.environ["WP3_SUBNET"] = "172.16.42.0/24"
 sys.path.insert(0, str(ADDON_DIR))
 
 fake_mitmproxy = types.ModuleType("mitmproxy")
@@ -37,7 +39,7 @@ from wp3_profiles import ProfileRule, ProfileRules  # noqa: E402
 
 def make_flow(
     *,
-    client_ip: str = "172.16.0.124",
+    client_ip: str = "172.16.42.124",
     host: str = "api.example.com",
     request_size: int = 0,
     response_size: int = 0,
@@ -60,7 +62,7 @@ class ThrottleHookTests(unittest.IsolatedAsyncioTestCase):
         self.addon._rules = ProfileRules(
             rules=(
                 ProfileRule(
-                    client_ip="172.16.0.124",
+                    client_ip="172.16.42.124",
                     host="api.example.com",
                     profile="slow",
                 ),
@@ -88,7 +90,7 @@ class ThrottleHookTests(unittest.IsolatedAsyncioTestCase):
         wp3_throttle.asyncio.sleep.assert_awaited_once_with(1.0)
 
     async def test_other_client_is_not_throttled(self) -> None:
-        flow = make_flow(client_ip="172.16.0.125", request_size=32_000)
+        flow = make_flow(client_ip="172.16.42.125", request_size=32_000)
         wp3_throttle.asyncio.sleep = AsyncMock()
 
         await self.addon.request(flow)
@@ -100,7 +102,7 @@ class ThrottleHookTests(unittest.IsolatedAsyncioTestCase):
         self.addon._rules = ProfileRules(
             rules=(
                 ProfileRule(
-                    client_ip="172.16.0.124",
+                    client_ip="172.16.42.124",
                     host="api.example.com",
                     profile="offline",
                 ),

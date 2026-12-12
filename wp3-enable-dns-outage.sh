@@ -2,7 +2,11 @@
 
 set -euo pipefail
 
-NS="wp3-ns"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=wp3-network-config.sh
+source "$SCRIPT_DIR/wp3-network-config.sh"
+
+NS="$WP3_NETNS"
 CHAIN="WP3_DNS_OUTAGE"
 MITM_INPUT_CHAIN="WP3_MITM_INPUT"
 CLIENT="${1:-}"
@@ -15,7 +19,7 @@ fi
 
 if [[ -z "$CLIENT" || $# -gt 2 ]]; then
     echo "Usage: sudo $0 <client-ip> [google|cloudflare|both|total]"
-    echo "Example: sudo $0 172.16.0.142 google"
+    echo "Example: sudo $0 $WP3_DHCP_START google"
     exit 1
 fi
 
@@ -39,21 +43,7 @@ case "$MODE" in
         ;;
 esac
 
-python3 - "$CLIENT" <<'PY'
-import ipaddress
-import sys
-
-try:
-    ip = ipaddress.ip_address(sys.argv[1])
-except ValueError:
-    raise SystemExit("Invalid client IP address")
-
-if ip.version != 4:
-    raise SystemExit("IPv4 addresses only")
-
-if not ipaddress.ip_address("172.16.0.100") <= ip <= ipaddress.ip_address("172.16.0.150"):
-    raise SystemExit("Client IP must be within 172.16.0.100-172.16.0.150")
-PY
+wp3_validate_client_ip "$CLIENT"
 
 if ! ip netns list | grep -Eq "^${NS}([[:space:]]|$)"; then
     echo "ERROR: Network namespace $NS does not exist."

@@ -115,6 +115,7 @@ test -x ./wp3-interface-handoff.sh
 
 sha256sum -c wp3-core-20261120.patch.sha256
 sha256sum -c wp3-config-80211n-20261129.patch.sha256
+sha256sum -c wp3-dhcp-ui-configurable.patch.sha256
 ```
 
 ## Step 2: Run the complete dry run
@@ -142,7 +143,7 @@ This stage:
 3. disables host-level hostapd and dnsmasq services;
 4. writes `/etc/sysctl.d/90-wp3-forwarding.conf`;
 5. enables host IPv4 forwarding;
-6. verifies and applies the WP3 core patch;
+6. verifies and applies the WP3 core and configurable DHCP UI patches;
 7. initializes the Kali-user WP3 configuration when absent;
 8. applies the 802.11n configuration patch;
 9. provisions the complete fixed WP3 application profile and dnsmasq network;

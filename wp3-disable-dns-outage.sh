@@ -2,7 +2,10 @@
 
 set -euo pipefail
 
-NS="wp3-ns"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=wp3-network-config.sh
+source "$SCRIPT_DIR/wp3-network-config.sh"
+NS="$WP3_NETNS"
 CHAIN="WP3_DNS_OUTAGE"
 
 if [[ $EUID -ne 0 ]]; then

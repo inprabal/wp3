@@ -6,7 +6,9 @@
 set -u
 
 ROOT="/home/kali/wifipumpkin3"
-NS="wp3-ns"
+# shellcheck source=wp3-network-config.sh
+source "$ROOT/wp3-network-config.sh"
+NS="$WP3_NETNS"
 PROXY_MODE_HELPER="$ROOT/mitmproxy/wp3-mitmproxy-mode.sh"
 PROXY_CONTROL="$ROOT/mitmproxy/wp3-mitmproxy-control.sh"
 
@@ -39,7 +41,7 @@ if sudo test -f "$ROOT/mitmproxy/.state/mode-active" ||
    sudo ip netns exec "$NS" iptables -S WP3_MITM_INPUT >/dev/null 2>&1 ||
    sudo ip netns exec "$NS" iptables -S WP3_MITM_QUIC >/dev/null 2>&1 ||
    sudo ip netns exec "$NS" iptables -t nat -C PREROUTING \
-       -i wlan2 -p tcp --dport 443 -j WP3_MITM 2>/dev/null ||
+       -i "$WP3_INTERFACE" -p tcp --dport 443 -j WP3_MITM 2>/dev/null ||
    sudo ip netns exec "$NS" iptables -t nat -S WP3_MITM 2>/dev/null |
        grep -q -- '--to-ports 8081'; then
     echo

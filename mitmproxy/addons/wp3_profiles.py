@@ -2,17 +2,30 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 
 CONFIG_VERSION = 1
-WP3_CLIENT_NETWORK = ipaddress.ip_network("172.16.0.0/24")
 
 
 class ProfileConfigError(ValueError):
     pass
+
+
+def client_network() -> ipaddress.IPv4Network:
+    value = os.environ.get("WP3_SUBNET")
+    if not value:
+        raise ProfileConfigError("WP3_SUBNET environment variable is required")
+    try:
+        network = ipaddress.ip_network(value, strict=True)
+    except ValueError as exc:
+        raise ProfileConfigError(f"invalid WP3_SUBNET: {exc}") from exc
+    if not isinstance(network, ipaddress.IPv4Network):
+        raise ProfileConfigError("WP3_SUBNET must be an IPv4 network")
+    return network
 
 
 @dataclass(frozen=True)
@@ -100,13 +113,14 @@ def normalize_client_ip(value: Any) -> str:
 
     if not isinstance(address, ipaddress.IPv4Address):
         raise ProfileConfigError("client_ip must be IPv4")
-    if address not in WP3_CLIENT_NETWORK:
+    network = client_network()
+    if address not in network:
         raise ProfileConfigError(
-            f"client_ip must be inside {WP3_CLIENT_NETWORK}"
+            f"client_ip must be inside {network}"
         )
     if address in (
-        WP3_CLIENT_NETWORK.network_address,
-        WP3_CLIENT_NETWORK.broadcast_address,
+        network.network_address,
+        network.broadcast_address,
     ):
         raise ProfileConfigError("client_ip must be a usable host address")
     return str(address)

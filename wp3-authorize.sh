@@ -1,9 +1,11 @@
 #!/bin/bash
 set -euo pipefail
 
-NS="wp3-ns"
 CLIENT="${1:-}"
 ROOT="${WP3_ROOT:-/home/kali/wifipumpkin3}"
+# shellcheck source=wp3-network-config.sh
+source "$ROOT/wp3-network-config.sh"
+NS="$WP3_NETNS"
 PROXY_STATE_DIR="$ROOT/mitmproxy/.state"
 PROXY_MARKER="$PROXY_STATE_DIR/mode-active"
 PROXY_LOCK="$PROXY_STATE_DIR/mode.lock"
@@ -22,27 +24,14 @@ if [[ -z "$CLIENT" ]]; then
     exit 1
 fi
 
-python3 - "$CLIENT" <<'PY'
-import ipaddress, sys
-
-ip = ipaddress.ip_address(sys.argv[1])
-
-if ip not in ipaddress.ip_network("172.16.0.100/30"):
-    pass
-
-pool = ipaddress.ip_address("172.16.0.100")
-last = ipaddress.ip_address("172.16.0.150")
-
-if ip.version != 4 or not pool <= ip <= last:
-    raise SystemExit("Client IP must be in DHCP range 172.16.0.100-150")
-PY
+wp3_validate_client_ip "$CLIENT"
 
 # Insert the authorised client after the nine destination blocks.
 # The final rule in WP3_AUTH is DROP.
 if ! ip netns exec "$NS" iptables -C WP3_AUTH \
-    -s "$CLIENT/32" -o veth-wp3-ns -j ACCEPT 2>/dev/null; then
+    -s "$CLIENT/32" -o "$VETH_NS" -j ACCEPT 2>/dev/null; then
     ip netns exec "$NS" iptables -I WP3_AUTH 10 \
-        -s "$CLIENT/32" -o veth-wp3-ns -j ACCEPT
+        -s "$CLIENT/32" -o "$VETH_NS" -j ACCEPT
     AUTH_ADDED=1
 fi
 
@@ -61,7 +50,7 @@ rollback_authorization() {
     fi
     if (( AUTH_ADDED )); then
         ip netns exec "$NS" iptables -D WP3_AUTH \
-            -s "$CLIENT/32" -o veth-wp3-ns -j ACCEPT 2>/dev/null || true
+            -s "$CLIENT/32" -o "$VETH_NS" -j ACCEPT 2>/dev/null || true
     fi
 }
 

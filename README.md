@@ -3,8 +3,8 @@
 **Platform:** Kali Linux on Raspberry Pi  
 **Project directory:** `/home/kali/wifipumpkin3`  
 **Network namespace:** `wp3-ns`  
-**Documentation status:** Current through deployment and runtime validation
-of live per-client/per-host mitmproxy throttling — 4 December 2026
+**Documentation status:** Current through configurable in-place client-network
+migration and runtime validation
 
 ---
 
@@ -121,7 +121,9 @@ This is intended to be the central configuration for the isolation toolkit.
 | 100–103 | Runtime paths | State and log directories |
 | 105–108 | Initial state | Setup and runtime flags |
 
-**Configuration concern:** Some AP values are duplicated in `wp3-configure-dhcp.sh` and other operational scripts. The intended future design is to use `wp3-isolation.conf` as the authoritative configuration source.
+Runtime consumers load and validate this file through
+`wp3-network-config.sh`. `wp3-configure-dhcp.sh` is a legacy fixed-network
+helper and is not part of the configurable migration path.
 
 ---
 
@@ -135,11 +137,14 @@ This is intended to be the central configuration for the isolation toolkit.
 | `wp3-wifi-inventory.sh` | Read-only Wi-Fi chipset, mode, channel, power, signal and Raspberry Pi health inventory |
 | `wp3-arp-table.sh` | Read-only neighbor, associated-station, DHCP lease and authorized-client address report |
 | `wp3-configure-dhcp.sh` | Network conflict checks and DHCP configuration |
+| `wp3-network-config.sh` | Validates the central profile and derives network values |
 | `wp3-provision-fixed-network.sh` | Idempotently synchronizes the supported fixed WP3 application profile and dnsmasq network |
+| `wp3-migrate-network.sh` | Dry-run-first in-place AP-network migration without topology rebuild |
 | `wp3-bootstrap-kali.sh` | Bootstraps packages and host prerequisites on a fresh Kali installation |
 | `wp3-install-fixed-deployment.sh` | Dry-run-first clean-install orchestrator for the fixed deployment |
 | `wp3-audit.sh` | Broader system and network audit |
 | `FRESH_KALI_INSTALL.md` | End-to-end clean-machine installation and validation procedure |
+| `IN_PLACE_NETWORK_MIGRATION.md` | Stepwise configurable subnet migration and postconditions |
 | `CHEAT_SHEET.md` | Concise operator command reference for routine lifecycle, clients, policies, verification and recovery |
 
 ### 4.2 Network isolation

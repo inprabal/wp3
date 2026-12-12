@@ -2,7 +2,10 @@
 
 set -euo pipefail
 
-NS="wp3-ns"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=wp3-network-config.sh
+source "$SCRIPT_DIR/wp3-network-config.sh"
+NS="$WP3_NETNS"
 CHAIN="WP3_DOMAIN_BLOCK"
 PROXY_CHAIN="WP3_DOMAIN_BLOCK_PROXY"
 MITM_POLICY_CHAIN="WP3_MITM_POLICY"

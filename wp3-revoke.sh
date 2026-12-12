@@ -2,9 +2,11 @@
 
 set -euo pipefail
 
-NS="wp3-ns"
 CLIENT="${1:-}"
 ROOT="${WP3_ROOT:-/home/kali/wifipumpkin3}"
+# shellcheck source=wp3-network-config.sh
+source "$ROOT/wp3-network-config.sh"
+NS="$WP3_NETNS"
 PROXY_STATE_DIR="$ROOT/mitmproxy/.state"
 PROXY_MARKER="$PROXY_STATE_DIR/mode-active"
 PROXY_LOCK="$PROXY_STATE_DIR/mode.lock"
@@ -17,26 +19,11 @@ fi
 
 if [[ -z "$CLIENT" ]]; then
     echo "Usage: sudo $0 <client-ip>"
-    echo "Example: sudo $0 172.16.0.105"
+    echo "Example: sudo $0 $WP3_DHCP_START"
     exit 1
 fi
 
-# Validate that the client belongs to the WP3 DHCP pool.
-python3 - "$CLIENT" <<'PY'
-import ipaddress
-import sys
-
-try:
-    ip = ipaddress.ip_address(sys.argv[1])
-except ValueError:
-    raise SystemExit("Invalid IP address")
-
-if ip.version != 4:
-    raise SystemExit("IPv4 addresses only")
-
-if not ipaddress.ip_address("172.16.0.100") <= ip <= ipaddress.ip_address("172.16.0.150"):
-    raise SystemExit("IP must be within 172.16.0.100-172.16.0.150")
-PY
+wp3_validate_client_ip "$CLIENT"
 
 if ! ip netns list | grep -q "^${NS}\b"; then
     echo "ERROR: Network namespace $NS does not exist."
@@ -94,7 +81,7 @@ if [[ -f "$PROXY_MARKER" ]] ||
 fi
 
 remove_rule filter WP3_AUTH \
-    -s "$CLIENT/32" -o veth-wp3-ns -j ACCEPT
+    -s "$CLIENT/32" -o "$VETH_NS" -j ACCEPT
 
 remove_rule nat WP3_CAPTIVE \
     -s "$CLIENT/32" -j RETURN

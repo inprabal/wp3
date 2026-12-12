@@ -19,14 +19,15 @@ Usage: sudo ./wp3-provision-fixed-network.sh [options]
 
 Options:
   --apply                     Back up and update the target files
+  --network-config PATH       Network profile to validate and provision
   --wp3-config PATH           Active Kali-user WP3 config.ini
   --wp3-default-config PATH   Installed WP3 default config.ini
   --dnsmasq-config PATH       dnsmasq configuration target
   -h, --help                  Show this help
 
 Without --apply, validates inputs and previews the files that would change.
-This version intentionally supports only the established Zimperium-WP3-Lab
-profile on 172.16.0.0/24. Parameterization is a separate follow-up change.
+All network values are validated and derived from the selected network
+configuration. Unrelated WP3 application-profile settings remain fixed.
 USAGE
 }
 
@@ -39,6 +40,14 @@ while (($#)); do
     --wp3-config)
       [[ $# -ge 2 ]] || { echo "Missing --wp3-config path" >&2; exit 2; }
       WP3_CONFIG="$2"
+      shift 2
+      ;;
+    --network-config)
+      [[ $# -ge 2 ]] || {
+        echo "Missing --network-config path" >&2
+        exit 2
+      }
+      NETWORK_CONFIG="$2"
       shift 2
       ;;
     --wp3-default-config)
@@ -71,44 +80,9 @@ if [[ "$MODE" == "APPLY" && $EUID -ne 0 ]]; then
   exit 1
 fi
 
-[[ -r "$NETWORK_CONFIG" ]] || {
-  echo "ERROR: Cannot read network configuration: $NETWORK_CONFIG" >&2
-  exit 1
-}
-
-# shellcheck disable=SC1090
-source "$NETWORK_CONFIG"
-
-EXPECTED_SUBNET="172.16.0.0/24"
-EXPECTED_GATEWAY="172.16.0.1"
-EXPECTED_NETMASK="255.255.255.0"
-EXPECTED_BROADCAST="172.16.0.255"
-EXPECTED_DHCP_START="172.16.0.100"
-EXPECTED_DHCP_END="172.16.0.150"
-
-for assignment in \
-  "WP3_SUBNET=$EXPECTED_SUBNET" \
-  "WP3_GATEWAY=$EXPECTED_GATEWAY" \
-  "WP3_NETMASK=$EXPECTED_NETMASK" \
-  "WP3_BROADCAST=$EXPECTED_BROADCAST" \
-  "WP3_DHCP_START=$EXPECTED_DHCP_START" \
-  "WP3_DHCP_END=$EXPECTED_DHCP_END"; do
-  variable="${assignment%%=*}"
-  expected="${assignment#*=}"
-  actual="${!variable:-}"
-  if [[ "$actual" != "$expected" ]]; then
-    echo "ERROR: This fixed-network provisioner requires $assignment." >&2
-    echo "       Current value: ${actual:-UNSET}" >&2
-    exit 1
-  fi
-done
-
-for variable in WP3_SSID WP3_INTERFACE WP3_CHANNEL; do
-  [[ -n "${!variable:-}" ]] || {
-    echo "ERROR: Missing $variable in $NETWORK_CONFIG." >&2
-    exit 1
-  }
-done
+WP3_CONFIG_FILE="$NETWORK_CONFIG"
+# shellcheck source=wp3-network-config.sh
+source "$SCRIPT_DIR/wp3-network-config.sh"
 
 for file in "$WP3_CONFIG" "$WP3_DEFAULT_CONFIG"; do
   [[ -f "$file" ]] || {
@@ -124,9 +98,10 @@ command -v python3 >/dev/null 2>&1 || {
 
 echo "WP3 fixed-profile provisioner"
 echo "Mode:               $MODE"
-echo "Network:            $EXPECTED_SUBNET"
-echo "Gateway:            $EXPECTED_GATEWAY"
-echo "DHCP range:         $EXPECTED_DHCP_START-$EXPECTED_DHCP_END"
+echo "Network config:     $NETWORK_CONFIG"
+echo "Network:            $WP3_SUBNET"
+echo "Gateway:            $WP3_GATEWAY"
+echo "DHCP range:         $WP3_DHCP_START-$WP3_DHCP_END"
 echo "SSID:               $WP3_SSID"
 echo "AP interface:       $WP3_INTERFACE"
 echo "Channel:            $WP3_CHANNEL"
@@ -145,7 +120,13 @@ update_wp3_config() {
     "$timestamp" \
     "$WP3_SSID" \
     "$WP3_INTERFACE" \
-    "$WP3_CHANNEL" <<'PY'
+    "$WP3_CHANNEL" \
+    "$WP3_NETWORK_ADDRESS" \
+    "$WP3_NETMASK" \
+    "$WP3_BROADCAST" \
+    "$WP3_GATEWAY" \
+    "$WP3_DHCP_START" \
+    "$WP3_DHCP_END" <<'PY'
 import os
 from pathlib import Path
 import re
@@ -160,6 +141,12 @@ timestamp = sys.argv[3]
 ssid = sys.argv[4]
 interface = sys.argv[5]
 channel = sys.argv[6]
+network_address = sys.argv[7]
+netmask = sys.argv[8]
+broadcast = sys.argv[9]
+gateway = sys.argv[10]
+dhcp_start = sys.argv[11]
+dhcp_end = sys.argv[12]
 
 try:
     with path.open(encoding="utf-8") as handle:
@@ -168,13 +155,13 @@ except OSError as exc:
     raise SystemExit(f"ERROR: Cannot read {path}: {exc}")
 
 network_values = {
-    "broadcast": "172.16.0.255",
+    "broadcast": broadcast,
     "leasetimeDef": "600",
     "leasetimeMax": "7200",
-    "netmask": "255.255.255.0",
-    "range": "172.16.0.100/172.16.0.150",
-    "router": "172.16.0.1",
-    "subnet": "172.16.0.0",
+    "netmask": netmask,
+    "range": f"{dhcp_start}/{dhcp_end}",
+    "router": gateway,
+    "subnet": network_address,
 }
 
 section_updates = {
@@ -318,11 +305,11 @@ dnsmasq_content="$(cat <<EOF
 # Managed by wp3-provision-fixed-network.sh
 interface=$WP3_INTERFACE
 bind-interfaces
-listen-address=$EXPECTED_GATEWAY
+listen-address=$WP3_GATEWAY
 dhcp-authoritative
-dhcp-range=$EXPECTED_DHCP_START,$EXPECTED_DHCP_END,$EXPECTED_NETMASK,10m
-dhcp-option=option:router,$EXPECTED_GATEWAY
-dhcp-option=option:dns-server,$EXPECTED_GATEWAY
+dhcp-range=$WP3_DHCP_START,$WP3_DHCP_END,$WP3_NETMASK,10m
+dhcp-option=option:router,$WP3_GATEWAY
+dhcp-option=option:dns-server,$WP3_GATEWAY
 no-resolv
 server=1.1.1.1
 server=8.8.8.8

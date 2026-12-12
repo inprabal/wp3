@@ -1,9 +1,13 @@
 #!/bin/bash
 set -euo pipefail
 
-NS="wp3-ns"
-AP="wlan2"
-UPLINK="veth-wp3-ns"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=wp3-network-config.sh
+source "$SCRIPT_DIR/wp3-network-config.sh"
+
+NS="$WP3_NETNS"
+AP="$WP3_INTERFACE"
+UPLINK="$VETH_NS"
 
 echo "Configuring WP3 authorised-client firewall..."
 

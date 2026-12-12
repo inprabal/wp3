@@ -2,12 +2,11 @@
 
 set -euo pipefail
 
-NS="wp3-ns"
-UPLINK="veth-wp3-ns"
-POOL_PREFIX="172.16.0"
-POOL_FIRST=100
-POOL_LAST=150
 ROOT="${WP3_ROOT:-/home/kali/wifipumpkin3}"
+# shellcheck source=wp3-network-config.sh
+source "$ROOT/wp3-network-config.sh"
+NS="$WP3_NETNS"
+UPLINK="$VETH_NS"
 PROXY_STATE_DIR="$ROOT/mitmproxy/.state"
 PROXY_MARKER="$PROXY_STATE_DIR/mode-active"
 PROXY_LOCK="$PROXY_STATE_DIR/mode.lock"
@@ -36,27 +35,27 @@ fi
 filter_count=0
 nat_count=0
 proxy_state_present=false
+mapfile -t CLIENTS < <(wp3_each_dhcp_ip)
 
 if [[ -f "$PROXY_MARKER" ]]; then
     proxy_state_present=true
 else
-    for host in $(seq "$POOL_FIRST" "$POOL_LAST"); do
-        client="${POOL_PREFIX}.${host}"
+    for client in "${CLIENTS[@]}"; do
 
         if ip netns exec "$NS" iptables -t nat -C WP3_MITM \
                -s "$client/32" -p tcp --dport 80 \
                -j REDIRECT --to-ports 8081 2>/dev/null ||
            ip netns exec "$NS" iptables -C WP3_MITM_INPUT \
-               -i wlan2 -s "$client/32" -p tcp --dport 8081 \
+               -i "$WP3_INTERFACE" -s "$client/32" -p tcp --dport 8081 \
                -m conntrack --ctorigdstport 80 -j ACCEPT 2>/dev/null ||
            ip netns exec "$NS" iptables -t nat -C WP3_MITM \
                -s "$client/32" -p tcp --dport 443 \
                -j REDIRECT --to-ports 8081 2>/dev/null ||
            ip netns exec "$NS" iptables -C WP3_MITM_INPUT \
-               -i wlan2 -s "$client/32" -p tcp --dport 8081 \
+               -i "$WP3_INTERFACE" -s "$client/32" -p tcp --dport 8081 \
                -m conntrack --ctorigdstport 443 -j ACCEPT 2>/dev/null ||
            ip netns exec "$NS" iptables -C WP3_MITM_QUIC \
-               -i wlan2 -s "$client/32" -p udp --dport 443 \
+               -i "$WP3_INTERFACE" -s "$client/32" -p udp --dport 443 \
                -j REJECT --reject-with icmp-port-unreachable 2>/dev/null; then
             proxy_state_present=true
             break
@@ -81,8 +80,7 @@ if [[ "$proxy_state_present" == true ]]; then
     "$PROXY_FIREWALL" disable-all-clients --apply
 fi
 
-for host in $(seq "$POOL_FIRST" "$POOL_LAST"); do
-    client="${POOL_PREFIX}.${host}"
+for client in "${CLIENTS[@]}"; do
 
     while ip netns exec "$NS" iptables -C WP3_AUTH \
         -s "$client/32" -o "$UPLINK" -j ACCEPT 2>/dev/null; do

@@ -5,12 +5,14 @@
 
 set +e
 
-NS="wp3-ns"
-AP="wlan2"
-PORTAL_IP="172.16.0.1"
-PORTAL_PORT="8080"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$SCRIPT_DIR"
+# shellcheck source=wp3-network-config.sh
+source "$ROOT/wp3-network-config.sh"
+NS="$WP3_NETNS"
+AP="$WP3_INTERFACE"
+PORTAL_IP="$WP3_GATEWAY"
+PORTAL_PORT="8080"
 PROXY_MODE_HELPER="$ROOT/mitmproxy/wp3-mitmproxy-mode.sh"
 PROXY_CONTROL="$ROOT/mitmproxy/wp3-mitmproxy-control.sh"
 PROXY_FIREWALL="$ROOT/mitmproxy/wp3-mitmproxy-firewall.sh"
@@ -66,10 +68,11 @@ else
     fail "$AP interface is not UP"
 fi
 
-if sudo ip netns exec "$NS" ip -4 addr show "$AP" | grep -q "$PORTAL_IP/24"; then
-    pass "$AP has $PORTAL_IP/24"
+if sudo ip netns exec "$NS" ip -4 addr show "$AP" |
+   grep -Fq "$WP3_GATEWAY_CIDR"; then
+    pass "$AP has $WP3_GATEWAY_CIDR"
 else
-    fail "Expected AP address $PORTAL_IP/24 missing"
+    fail "Expected AP address $WP3_GATEWAY_CIDR missing"
 fi
 
 if sudo ip netns exec "$NS" pgrep -af hostapd | grep -v grep; then

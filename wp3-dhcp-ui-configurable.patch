@@ -1,0 +1,18 @@
+--- a/usr/lib/python3/dist-packages/wifipumpkin3/core/ui/dhcpConfig.py
++++ b/usr/lib/python3/dist-packages/wifipumpkin3/core/ui/dhcpConfig.py
+@@ -29,10 +29,12 @@
+         self.parent = parent
+         self.desc_dhcp_server = "DHCP or Dynamic Host Configuration Protocol is a protocol used in networks through which a system can automatically obtain the network settings, at boot time, required for communicating with other network devices. .\n"
+         self.desc_ip_range = "Using DHCP, the Access Point will provide an IP address to devices that connect, in a private range.\n"
++        class_sections = (
++            "Class-A-Address", "Class-B-Address", "Class-C-Address"
++        )
+         self.class_headers = {
+-            "10.0.0.20/50": "Class-A-Address",
+-            "172.16.0.100/150": "Class-B-Address",
+-            "192.168.0.100/150": "Class-C-Address",
++            self._conf.get(section, "range"): section
++            for section in class_sections
+         }
+         self.radio_dhcpd_server_status = False
+ 

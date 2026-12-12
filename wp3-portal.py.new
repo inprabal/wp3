@@ -4,6 +4,7 @@ from flask import Flask, request, session, redirect, url_for, render_template
 from pathlib import Path
 import configparser
 import ipaddress
+import os
 import re
 import secrets
 import subprocess
@@ -16,6 +17,24 @@ TEMPLATE_DIR = PORTAL_DIR / "templates"
 STATIC_DIR = PORTAL_DIR / "static"
 
 AUTH_SCRIPT = Path("/usr/local/sbin/wp3-authorize")
+AUTH_TIMEOUT_SECONDS = 5
+
+try:
+    WP3_CLIENT_NETWORK = ipaddress.ip_network(
+        os.environ["WP3_SUBNET"],
+        strict=True,
+    )
+    WP3_GATEWAY = ipaddress.ip_address(os.environ["WP3_GATEWAY"])
+    WP3_PORTAL_PORT = int(os.environ.get("WP3_PORTAL_PORT", "8080"))
+except (KeyError, ValueError) as exc:
+    raise RuntimeError(f"Invalid WP3 network environment: {exc}") from exc
+
+if WP3_CLIENT_NETWORK.version != 4 or WP3_GATEWAY.version != 4:
+    raise RuntimeError("WP3 portal requires an IPv4 network and gateway")
+if WP3_GATEWAY not in WP3_CLIENT_NETWORK:
+    raise RuntimeError("WP3 gateway must belong to the client network")
+if not 1 <= WP3_PORTAL_PORT <= 65535:
+    raise RuntimeError("WP3 portal port must be between 1 and 65535")
 
 # Load portal configuration.
 config = configparser.ConfigParser()
@@ -101,10 +120,10 @@ def portal():
 
     client_ip = ipaddress.ip_address(request.remote_addr)
 
-    if client_ip not in ipaddress.ip_network("172.16.0.0/24"):
+    if client_ip not in WP3_CLIENT_NETWORK:
         return "Invalid client network", 403
 
-    if str(client_ip) == "172.16.0.1":
+    if client_ip == WP3_GATEWAY:
         return "Invalid client address", 403
 
     if request.method == "GET":
@@ -135,7 +154,7 @@ def portal():
         subprocess.run(
             ["/usr/bin/sudo", "-n", str(AUTH_SCRIPT), str(client_ip)],
             check=True,
-            timeout=5,
+            timeout=AUTH_TIMEOUT_SECONDS,
             capture_output=True,
             text=True
         )
@@ -158,19 +177,22 @@ def captive_probe(probe_path):
 
     client_ip = ipaddress.ip_address(request.remote_addr)
 
-    if client_ip not in ipaddress.ip_network("172.16.0.0/24"):
+    if client_ip not in WP3_CLIENT_NETWORK:
         return "Invalid client network", 403
 
-    if str(client_ip) == "172.16.0.1":
+    if client_ip == WP3_GATEWAY:
         return "Invalid client address", 403
 
-    return redirect("http" + "://" + "172.16.0.1:8080/", code=302)
+    return redirect(
+        f"http://{WP3_GATEWAY}:{WP3_PORTAL_PORT}/",
+        code=302,
+    )
 
 
 if __name__ == "__main__":
     app.run(
-        host="172.16.0.1",
-        port=8080,
+        host=str(WP3_GATEWAY),
+        port=WP3_PORTAL_PORT,
         debug=False,
         use_reloader=False
     )

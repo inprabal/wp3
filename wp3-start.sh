@@ -5,7 +5,10 @@
 set -euo pipefail
 
 ROOT="/home/kali/wifipumpkin3"
-NS="wp3-ns"
+# shellcheck source=wp3-network-config.sh
+source "$ROOT/wp3-network-config.sh"
+NS="$WP3_NETNS"
+AP="$WP3_INTERFACE"
 LOGDIR="/var/log/wp3"
 PROXY_MODE="portal"
 PROXY_RULE_MODE="none"
@@ -53,7 +56,7 @@ if [[ "$PROXY_MODE" == "portal" ]] &&
      sudo ip netns exec "$NS" iptables -S WP3_MITM_INPUT >/dev/null 2>&1 ||
      sudo ip netns exec "$NS" iptables -S WP3_MITM_QUIC >/dev/null 2>&1 ||
      sudo ip netns exec "$NS" iptables -t nat -C PREROUTING \
-         -i wlan2 -p tcp --dport 443 -j WP3_MITM 2>/dev/null ||
+         -i "$AP" -p tcp --dport 443 -j WP3_MITM 2>/dev/null ||
      sudo ip netns exec "$NS" iptables -t nat -S WP3_MITM 2>/dev/null |
          grep -q -- '--to-ports 8081'; }; then
     echo "ERROR: mitmproxy runtime state is already active."
@@ -66,8 +69,8 @@ sudo ip netns list | grep -q "^${NS}[[:space:]]" || {
     exit 1
 }
 
-sudo ip netns exec "$NS" ip link show wlan2 >/dev/null 2>&1 || {
-    echo "ERROR: wlan2 is unavailable inside $NS."
+sudo ip netns exec "$NS" ip link show "$AP" >/dev/null 2>&1 || {
+    echo "ERROR: $AP is unavailable inside $NS."
     exit 1
 }
 
@@ -79,7 +82,7 @@ echo "Starting WP3 tmux session..."
 
 if ! sudo tmux has-session -t wp3 2>/dev/null; then
     sudo tmux new-session -d -s wp3 \
-        "ip netns exec wp3-ns env HOME=/home/kali /usr/bin/wifipumpkin3 -i wlan2"
+        "ip netns exec $NS env HOME=/home/kali /usr/bin/wifipumpkin3 -i $AP"
 
     sudo tmux pipe-pane -o -t wp3 \
         "cat >> /var/log/wp3/wifipumpkin3.log"
@@ -99,9 +102,9 @@ sudo tmux attach-session -t wp3
 echo
 echo "Checking AP interface..."
 
-if ! sudo ip netns exec "$NS" ip -4 addr show dev wlan2 |
-    grep -q '172.16.0.1/24'; then
-    echo "ERROR: AP address 172.16.0.1/24 not found."
+if ! sudo ip netns exec "$NS" ip -4 addr show dev "$AP" |
+    grep -Fq "$WP3_GATEWAY_CIDR"; then
+    echo "ERROR: AP address $WP3_GATEWAY_CIDR not found."
     echo "Firewall initialization aborted."
     exit 1
 fi
@@ -144,7 +147,13 @@ echo
 echo "Starting Flask captive portal..."
 
 if ! pgrep -f '^/usr/bin/python3 /home/kali/wifipumpkin3/wp3-portal.py$' >/dev/null 2>&1; then
-    sudo sh -c 'nohup ip netns exec wp3-ns runuser -u kali -- /usr/bin/python3 /home/kali/wifipumpkin3/wp3-portal.py >> /var/log/wp3/portal.log 2>&1 </dev/null &'
+    printf -v portal_command '%q ' \
+        nohup ip netns exec "$NS" runuser -u kali -- env \
+        "WP3_SUBNET=$WP3_SUBNET" \
+        "WP3_GATEWAY=$WP3_GATEWAY" \
+        "WP3_PORTAL_PORT=8080" \
+        /usr/bin/python3 "$ROOT/wp3-portal.py"
+    sudo sh -c "$portal_command >> /var/log/wp3/portal.log 2>&1 </dev/null &"
 else
     echo "Flask portal already running."
 fi

@@ -2,13 +2,17 @@
 
 set -euo pipefail
 
-NS="wp3-ns"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=wp3-network-config.sh
+source "$SCRIPT_DIR/wp3-network-config.sh"
+
+NS="$WP3_NETNS"
 CHAIN="WP3_DOMAIN_BLOCK"
 PROXY_CHAIN="WP3_DOMAIN_BLOCK_PROXY"
 AIRGAP_CHAIN="WP3_AIRGAP"
 AIRGAP_PROXY_CHAIN="WP3_AIRGAP_PROXY"
 MITM_POLICY_CHAIN="WP3_MITM_POLICY"
-AP="wlan2"
+AP="$WP3_INTERFACE"
 PROXY_PORT="8081"
 CLIENT="${1:-}"
 
@@ -19,7 +23,7 @@ fi
 
 if [[ -z "$CLIENT" ]]; then
     echo "Usage: sudo $0 <client-ip> <domain> [domain ...]"
-    echo "Example: sudo $0 172.16.0.142 edge-staging.zimperium.com gw-staging.zimperium.com"
+    echo "Example: sudo $0 $WP3_DHCP_START edge-staging.zimperium.com gw-staging.zimperium.com"
     exit 1
 fi
 
@@ -33,21 +37,7 @@ fi
 
 DOMAINS=("$@")
 
-python3 - "$CLIENT" <<'PY'
-import ipaddress
-import sys
-
-try:
-    ip = ipaddress.ip_address(sys.argv[1])
-except ValueError:
-    raise SystemExit("Invalid client IP address")
-
-if ip.version != 4:
-    raise SystemExit("IPv4 addresses only")
-
-if not ipaddress.ip_address("172.16.0.100") <= ip <= ipaddress.ip_address("172.16.0.150"):
-    raise SystemExit("Client IP must be within 172.16.0.100-172.16.0.150")
-PY
+wp3_validate_client_ip "$CLIENT"
 
 if ! ip netns list | grep -Eq "^${NS}([[:space:]]|$)"; then
     echo "ERROR: Network namespace $NS does not exist."

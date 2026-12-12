@@ -7,6 +7,7 @@ Does NOT invoke the authorization script or modify networking.
 
 import importlib.util
 from importlib.machinery import SourceFileLoader
+import os
 from pathlib import Path
 import sys
 
@@ -14,6 +15,10 @@ from flask import render_template
 
 BASE_DIR = Path(__file__).resolve().parent
 APP_FILE = BASE_DIR / "wp3-portal.py.new"
+
+os.environ.setdefault("WP3_SUBNET", "172.16.42.0/24")
+os.environ.setdefault("WP3_GATEWAY", "172.16.42.1")
+os.environ.setdefault("WP3_PORTAL_PORT", "8080")
 
 passed = 0
 
@@ -43,7 +48,7 @@ def main():
     check("Login and success template syntax", True)
 
     client = portal.app.test_client()
-    client.environ_base["REMOTE_ADDR"] = "172.16.0.2"
+    client.environ_base["REMOTE_ADDR"] = "172.16.42.2"
 
     # Login page.
     response = client.get("/")
@@ -81,7 +86,7 @@ def main():
         "Captive probe redirect",
         response.status_code == 302
         and response.headers.get("Location")
-        == "http://172.16.0.1:8080/"
+        == "http://172.16.42.1:8080/"
     )
 
     # External client rejection.
@@ -94,7 +99,7 @@ def main():
     # Gateway address rejection.
     response = client.get(
         "/",
-        environ_overrides={"REMOTE_ADDR": "172.16.0.1"}
+        environ_overrides={"REMOTE_ADDR": "172.16.42.1"}
     )
     check("Gateway address rejected", response.status_code == 403)
 

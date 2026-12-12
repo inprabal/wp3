@@ -3,7 +3,9 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-NS="${WP3_MITMPROXY_NAMESPACE:-wp3-ns}"
+# shellcheck source=../wp3-network-config.sh
+source "$SCRIPT_DIR/../wp3-network-config.sh"
+NS="${WP3_MITMPROXY_NAMESPACE:-$WP3_NETNS}"
 RUN_USER="${WP3_MITMPROXY_USER:-kali}"
 LISTEN_HOST="${WP3_MITMPROXY_HOST:-127.0.0.1}"
 LISTEN_PORT="${WP3_MITMPROXY_PORT:-8081}"

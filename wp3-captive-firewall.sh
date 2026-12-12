@@ -1,8 +1,12 @@
 #!/bin/bash
 set -euo pipefail
 
-NS="wp3-ns"
-AP="wlan2"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=wp3-network-config.sh
+source "$SCRIPT_DIR/wp3-network-config.sh"
+
+NS="$WP3_NETNS"
+AP="$WP3_INTERFACE"
 
 echo "Preparing WP3 captive HTTP redirection..."
 

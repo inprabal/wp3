@@ -15,8 +15,12 @@
 set -u
 export LC_ALL=C
 
-IFACE="wlan2"
-AP_CIDR="172.16.0.0/24"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=wp3-network-config.sh
+source "$SCRIPT_DIR/wp3-network-config.sh"
+
+IFACE="$WP3_INTERFACE"
+AP_CIDR="$WP3_SUBNET"
 CONFIG="/home/kali/.config/wifipumpkin3/config/app/config.ini"
 PROXY_CONFIG="/home/kali/.config/wifipumpkin3/config/app/pumpkinproxy.ini"
 WP3_ROOT="/usr/lib/python3/dist-packages/wifipumpkin3"
@@ -27,8 +31,8 @@ usage() {
 Usage: sudo ./wp3-audit.sh [options]
 
 Options:
-  --iface NAME       Wireless interface intended for the WP3 AP (default: wlan2)
-  --ap-cidr CIDR     Planned isolated AP subnet (default: 172.16.0.0/24)
+  --iface NAME       Wireless interface intended for the WP3 AP
+  --ap-cidr CIDR     Planned isolated AP subnet
   --config PATH      WP3 app config.ini path
   --proxy-config PATH
                      WP3 pumpkinproxy.ini path

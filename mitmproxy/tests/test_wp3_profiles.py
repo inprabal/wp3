@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import os
 import sys
 import unittest
 from pathlib import Path
 
 
 MITMPROXY_DIR = Path(__file__).resolve().parents[1]
+os.environ["WP3_SUBNET"] = "172.16.42.0/24"
 sys.path.insert(0, str(MITMPROXY_DIR / "addons"))
 sys.path.insert(0, str(MITMPROXY_DIR))
 
@@ -27,7 +29,7 @@ class ProfileConfigTests(unittest.TestCase):
                 "version": 1,
                 "rules": [
                     {
-                        "client_ip": "172.16.0.124",
+                        "client_ip": "172.16.42.124",
                         "host": "API.Example.COM.",
                         "profile": "slow",
                     }
@@ -39,7 +41,7 @@ class ProfileConfigTests(unittest.TestCase):
             rules.rules,
             (
                 ProfileRule(
-                    client_ip="172.16.0.124",
+                    client_ip="172.16.42.124",
                     host="api.example.com",
                     profile="slow",
                 ),
@@ -53,12 +55,12 @@ class ProfileConfigTests(unittest.TestCase):
                     "version": 1,
                     "rules": [
                         {
-                            "client_ip": "172.16.0.124",
+                            "client_ip": "172.16.42.124",
                             "host": "api.example.com",
                             "profile": "slow",
                         },
                         {
-                            "client_ip": "172.16.0.124",
+                            "client_ip": "172.16.42.124",
                             "host": "API.EXAMPLE.COM.",
                             "profile": "degraded",
                         },
@@ -67,7 +69,7 @@ class ProfileConfigTests(unittest.TestCase):
             )
 
     def test_rejects_non_wp3_client(self) -> None:
-        with self.assertRaisesRegex(ProfileConfigError, "inside 172.16.0.0/24"):
+        with self.assertRaisesRegex(ProfileConfigError, "inside 172.16.42.0/24"):
             parse_document(
                 {
                     "version": 1,
@@ -88,7 +90,7 @@ class ProfileConfigTests(unittest.TestCase):
                     "version": 1,
                     "rules": [
                         {
-                            "client_ip": "172.16.0.124",
+                            "client_ip": "172.16.42.124",
                             "host": "*.example.com",
                             "profile": "slow",
                         }
@@ -112,7 +114,7 @@ class ProfileMatchingTests(unittest.TestCase):
         self.rules = ProfileRules(
             rules=(
                 ProfileRule(
-                    client_ip="172.16.0.124",
+                    client_ip="172.16.42.124",
                     host="api.example.com",
                     profile="degraded",
                 ),
@@ -120,18 +122,18 @@ class ProfileMatchingTests(unittest.TestCase):
         )
 
     def test_matches_exact_client_and_normalized_host(self) -> None:
-        profile = self.rules.match("172.16.0.124", "API.Example.COM.")
+        profile = self.rules.match("172.16.42.124", "API.Example.COM.")
 
         self.assertEqual(profile, PROFILES["degraded"])
 
     def test_does_not_match_other_client(self) -> None:
         self.assertIsNone(
-            self.rules.match("172.16.0.125", "api.example.com")
+            self.rules.match("172.16.42.125", "api.example.com")
         )
 
     def test_does_not_match_subdomain(self) -> None:
         self.assertIsNone(
-            self.rules.match("172.16.0.124", "cdn.api.example.com")
+            self.rules.match("172.16.42.124", "cdn.api.example.com")
         )
 
 

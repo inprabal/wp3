@@ -4,9 +4,12 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT_PATH="$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")"
-NS="${WP3_MITMPROXY_NAMESPACE:-wp3-ns}"
-AP="${WP3_MITMPROXY_AP_INTERFACE:-wlan2}"
-UPLINK="${WP3_MITMPROXY_UPLINK:-veth-wp3-ns}"
+ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+# shellcheck source=../wp3-network-config.sh
+source "$ROOT/wp3-network-config.sh"
+NS="${WP3_MITMPROXY_NAMESPACE:-$WP3_NETNS}"
+AP="${WP3_MITMPROXY_AP_INTERFACE:-$WP3_INTERFACE}"
+UPLINK="${WP3_MITMPROXY_UPLINK:-$VETH_NS}"
 PROXY_PORT="${WP3_MITMPROXY_PORT:-8081}"
 STATE_DIR="${WP3_MITMPROXY_STATE_DIR:-$SCRIPT_DIR/.state}"
 MODE_MARKER="$STATE_DIR/mode-active"
@@ -22,6 +25,7 @@ MODE="DRY-RUN"
 ACTION="${1:-}"
 CLIENT=""
 COMPOSITE_OPERATION=0
+CLIENT_IPV4_ERE='[0-9]{1,3}(\.[0-9]{1,3}){3}'
 
 usage() {
     cat <<EOF
@@ -102,25 +106,7 @@ iptables_ns() {
 }
 
 validate_client() {
-    python3 - "$CLIENT" <<'PY'
-import ipaddress
-import sys
-
-try:
-    client = ipaddress.ip_address(sys.argv[1])
-except ValueError:
-    raise SystemExit("ERROR: Invalid client IP address")
-
-if client.version != 4:
-    raise SystemExit("ERROR: IPv4 addresses only")
-
-first = ipaddress.ip_address("172.16.0.100")
-last = ipaddress.ip_address("172.16.0.150")
-if not first <= client <= last:
-    raise SystemExit(
-        "ERROR: Client IP must be within 172.16.0.100-172.16.0.150"
-    )
-PY
+    wp3_validate_client_ip "$CLIENT"
 }
 
 chain_exists() {
@@ -273,7 +259,7 @@ client_redirect_count() {
     fi
     iptables_ns -t nat -S "$CHAIN" |
         grep -Ec -- \
-            "^-A $CHAIN -s 172\\.16\\.0\\.[0-9]+/32 -p tcp -m tcp --dport 80 -j REDIRECT --to-ports $PROXY_PORT$" ||
+            "^-A $CHAIN -s $CLIENT_IPV4_ERE/32 -p tcp -m tcp --dport 80 -j REDIRECT --to-ports $PROXY_PORT$" ||
         true
 }
 
@@ -284,7 +270,7 @@ https_client_redirect_count() {
     fi
     iptables_ns -t nat -S "$CHAIN" |
         grep -Ec -- \
-            "^-A $CHAIN -s 172\\.16\\.0\\.[0-9]+/32 -p tcp -m tcp --dport 443 -j REDIRECT --to-ports $PROXY_PORT$" ||
+            "^-A $CHAIN -s $CLIENT_IPV4_ERE/32 -p tcp -m tcp --dport 443 -j REDIRECT --to-ports $PROXY_PORT$" ||
         true
 }
 
@@ -311,7 +297,7 @@ client_input_accept_count() {
     fi
     iptables_ns -S "$INPUT_CHAIN" |
         grep -Ec -- \
-            "^-A $INPUT_CHAIN -s 172\\.16\\.0\\.[0-9]+/32 -i $AP -p tcp -m tcp --dport $PROXY_PORT -m conntrack --ctorigdstport 80 -j ACCEPT$" ||
+            "^-A $INPUT_CHAIN -s $CLIENT_IPV4_ERE/32 -i $AP -p tcp -m tcp --dport $PROXY_PORT -m conntrack --ctorigdstport 80 -j ACCEPT$" ||
         true
 }
 
@@ -322,7 +308,7 @@ https_client_input_accept_count() {
     fi
     iptables_ns -S "$INPUT_CHAIN" |
         grep -Ec -- \
-            "^-A $INPUT_CHAIN -s 172\\.16\\.0\\.[0-9]+/32 -i $AP -p tcp -m tcp --dport $PROXY_PORT -m conntrack --ctorigdstport 443 -j ACCEPT$" ||
+            "^-A $INPUT_CHAIN -s $CLIENT_IPV4_ERE/32 -i $AP -p tcp -m tcp --dport $PROXY_PORT -m conntrack --ctorigdstport 443 -j ACCEPT$" ||
         true
 }
 
@@ -340,7 +326,7 @@ quic_client_reject_count() {
     fi
     iptables_ns -S "$QUIC_CHAIN" |
         grep -Ec -- \
-            "^-A $QUIC_CHAIN -s 172\\.16\\.0\\.[0-9]+/32 -i $AP -p udp -m udp --dport 443 -j REJECT --reject-with icmp-port-unreachable$" ||
+            "^-A $QUIC_CHAIN -s $CLIENT_IPV4_ERE/32 -i $AP -p udp -m udp --dport 443 -j REJECT --reject-with icmp-port-unreachable$" ||
         true
 }
 
@@ -410,6 +396,27 @@ authorized_clients() {
                 printf '%s\n' "$client"
             fi
         done
+}
+
+validate_owned_client_addresses() {
+    local client
+
+    while IFS= read -r client; do
+        [[ -z "$client" ]] && continue
+        if ! wp3_validate_client_ip "$client" >/dev/null 2>&1; then
+            echo "ERROR: Proxy rule contains a client outside the configured DHCP range: $client" >&2
+            return 1
+        fi
+    done < <(
+        printf '%s\n%s\n%s\n%s\n%s\n' \
+            "$(redirected_clients)" \
+            "$(prepared_clients)" \
+            "$(https_redirected_clients)" \
+            "$(https_prepared_clients)" \
+            "$(quic_rejected_clients)" |
+            sed '/^$/d' |
+            sort -u
+    )
 }
 
 direct_reject_exists() {
@@ -538,7 +545,7 @@ validate_owned_rules() {
         unexpected_rules="$(
             iptables_ns -t nat -S "$CHAIN" |
                 grep -Ev -- \
-                    "^-N $CHAIN$|^-A $CHAIN -s 172\\.16\\.0\\.[0-9]+/32 -p tcp -m tcp --dport (80|443) -j REDIRECT --to-ports $PROXY_PORT$|^-A $CHAIN -j RETURN$" ||
+                    "^-N $CHAIN$|^-A $CHAIN -s $CLIENT_IPV4_ERE/32 -p tcp -m tcp --dport (80|443) -j REDIRECT --to-ports $PROXY_PORT$|^-A $CHAIN -j RETURN$" ||
                 true
         )"
         if [[ -n "$unexpected_rules" ]]; then
@@ -561,7 +568,7 @@ validate_owned_rules() {
         unexpected_input_rules="$(
             iptables_ns -S "$INPUT_CHAIN" |
                 grep -Ev -- \
-                    "^-N $INPUT_CHAIN$|^-A $INPUT_CHAIN -i $AP -p tcp -m tcp --dport $PROXY_PORT -m conntrack --ctorigdstport (80|443) -j $POLICY_CHAIN$|^-A $INPUT_CHAIN -s 172\\.16\\.0\\.[0-9]+/32 -i $AP -p tcp -m tcp --dport $PROXY_PORT -m conntrack --ctorigdstport (80|443) -j ACCEPT$|^-A $INPUT_CHAIN -i $AP -p tcp -m tcp --dport $PROXY_PORT -j REJECT --reject-with tcp-reset$|^-A $INPUT_CHAIN -j RETURN$" ||
+                    "^-N $INPUT_CHAIN$|^-A $INPUT_CHAIN -i $AP -p tcp -m tcp --dport $PROXY_PORT -m conntrack --ctorigdstport (80|443) -j $POLICY_CHAIN$|^-A $INPUT_CHAIN -s $CLIENT_IPV4_ERE/32 -i $AP -p tcp -m tcp --dport $PROXY_PORT -m conntrack --ctorigdstport (80|443) -j ACCEPT$|^-A $INPUT_CHAIN -i $AP -p tcp -m tcp --dport $PROXY_PORT -j REJECT --reject-with tcp-reset$|^-A $INPUT_CHAIN -j RETURN$" ||
                 true
         )"
         if [[ -n "$unexpected_input_rules" ]]; then
@@ -614,7 +621,7 @@ validate_owned_rules() {
         unexpected_quic_rules="$(
             iptables_ns -S "$QUIC_CHAIN" |
                 grep -Ev -- \
-                    "^-N $QUIC_CHAIN$|^-A $QUIC_CHAIN -s 172\\.16\\.0\\.[0-9]+/32 -i $AP -p udp -m udp --dport 443 -j REJECT --reject-with icmp-port-unreachable$|^-A $QUIC_CHAIN -j RETURN$" ||
+                    "^-N $QUIC_CHAIN$|^-A $QUIC_CHAIN -s $CLIENT_IPV4_ERE/32 -i $AP -p udp -m udp --dport 443 -j REJECT --reject-with icmp-port-unreachable$|^-A $QUIC_CHAIN -j RETURN$" ||
                 true
         )"
         if [[ -n "$unexpected_quic_rules" ]]; then
@@ -626,6 +633,8 @@ validate_owned_rules() {
         echo "ERROR: FORWARD references absent chain $QUIC_CHAIN." >&2
         exit 1
     fi
+
+    validate_owned_client_addresses || exit 1
 }
 
 show_status() {
