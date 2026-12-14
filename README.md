@@ -136,6 +136,7 @@ helper and is not part of the configurable migration path.
 | `wp3-preflight.sh` | Preliminary system and interface readiness checks |
 | `wp3-wifi-inventory.sh` | Read-only Wi-Fi chipset, mode, channel, power, signal and Raspberry Pi health inventory |
 | `wp3-arp-table.sh` | Read-only neighbor, associated-station, DHCP lease and authorized-client address report |
+| `wp3-change-bssid.sh` | Dry-run-first stopped-AP BSSID change with backups, verification and rollback |
 | `wp3-configure-dhcp.sh` | Network conflict checks and DHCP configuration |
 | `wp3-network-config.sh` | Validates the central profile and derives network values |
 | `wp3-provision-fixed-network.sh` | Idempotently synchronizes the supported fixed WP3 application profile and dnsmasq network |
@@ -290,6 +291,20 @@ sudo ./wp3-arp-table.sh \
   --interface wlan2 \
   --lease-file /var/lib/misc/dnsmasq.leases
 ```
+
+Change the dedicated AP BSSID only while WP3 and hostapd are stopped. Use a
+locally administered unicast address and preview the operation first:
+
+```bash
+sudo ./wp3-change-bssid.sh 02:11:22:33:44:55
+sudo ./wp3-change-bssid.sh 02:11:22:33:44:55 --apply
+```
+
+The script exits without changing anything if the WP3 tmux session, WP3
+process or hostapd is active. On apply it backs up and synchronizes the central,
+active and installed-default profiles, changes the namespace interface address,
+verifies every update and rolls back on failure. Restart WP3 afterward and
+confirm the generated hostapd configuration and advertised BSSID.
 
 ### 4.6 Core software patch
 

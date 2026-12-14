@@ -57,6 +57,31 @@ bash ~/wifipumpkin3/wp3-stop.sh
 This preserves the namespace, interfaces, routes, firewall infrastructure and
 authorization state.
 
+### Change the AP BSSID
+
+Stop WP3 first, then preview and apply a locally administered unicast BSSID:
+
+```bash
+bash ~/wifipumpkin3/wp3-stop.sh
+sudo ./wp3-change-bssid.sh 02:11:22:33:44:55
+sudo ./wp3-change-bssid.sh 02:11:22:33:44:55 --apply
+```
+
+Restart WP3 and verify the generated and runtime values:
+
+```bash
+bash ~/wifipumpkin3/wp3-start.sh
+
+grep '^bssid=' \
+  ~/.config/wifipumpkin3/config/hostapd/hostapd.conf
+
+sudo ip netns exec wp3-ns iw dev wlan2 info
+```
+
+Confirm the advertised BSSID from a separate Wi-Fi client. The change is not
+fully verified until the generated hostapd value, runtime address and externally
+observed BSSID all match.
+
 ## Client inventory
 
 ### Combined client report

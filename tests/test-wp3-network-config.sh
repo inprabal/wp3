@@ -25,6 +25,7 @@ WP3_NETNS="wp3-ns"
 VETH_HOST="veth-wp3-host"
 VETH_NS="veth-wp3-ns"
 WP3_SSID="Zimperium-WP3-Lab"
+WP3_BSSID=""
 WP3_CHANNEL="11"
 WP3_SUBNET="$subnet"
 WP3_GATEWAY="$gateway"
@@ -162,6 +163,26 @@ expect_invalid \
   "inconsistent netmask" \
   "$TMPDIR/wrong-netmask.conf" \
   "WP3_NETMASK does not match WP3_SUBNET"
+
+cp "$TMPDIR/current.conf" "$TMPDIR/multicast-bssid.conf"
+sed -i.bak \
+  's/^WP3_BSSID=.*/WP3_BSSID="03:11:22:33:44:55"/' \
+  "$TMPDIR/multicast-bssid.conf"
+rm -f "$TMPDIR/multicast-bssid.conf.bak"
+expect_invalid \
+  "multicast BSSID" \
+  "$TMPDIR/multicast-bssid.conf" \
+  "WP3_BSSID must be a unicast address"
+
+cp "$TMPDIR/current.conf" "$TMPDIR/invalid-bssid.conf"
+sed -i.bak \
+  's/^WP3_BSSID=.*/WP3_BSSID="not-a-mac"/' \
+  "$TMPDIR/invalid-bssid.conf"
+rm -f "$TMPDIR/invalid-bssid.conf.bak"
+expect_invalid \
+  "malformed BSSID" \
+  "$TMPDIR/invalid-bssid.conf" \
+  "WP3_BSSID must be a colon-separated MAC address"
 
 echo
 echo "Passed $pass_count network configuration tests."

@@ -182,6 +182,7 @@ Required application profile:
 ```ini
 [accesspoint]
 ssid=Zimperium-WP3-Lab
+bssid=BC:F6:85:03:36:5B
 interface=wlan2
 channel=11
 enable_security=false

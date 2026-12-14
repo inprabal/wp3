@@ -8,7 +8,8 @@
 **Default AP network:** `172.16.0.0/24`
 **Default AP gateway:** `172.16.0.1`
 
-The current operator-facing network source is `wp3-isolation.conf`.
+The current operator-facing network source is `wp3-isolation.conf`, including
+the optional AP BSSID managed by `wp3-change-bssid.sh`.
 `wp3-network-config.sh` validates it and derives the netmask, broadcast,
 gateway CIDR and DHCP range used by runtime consumers. Use
 `wp3-provision-fixed-network.sh` to render WP3/dnsmasq files and follow
@@ -103,7 +104,11 @@ Selected current values:
 
 The configured shared key is intentionally not reproduced in this document.
 
-**Script ownership:** No reviewed helper has yet been shown to write these `[accesspoint]` fields.
+**Script ownership:** `wp3-provision-fixed-network.sh` synchronizes the SSID,
+channel and interface. It also synchronizes BSSID when `WP3_BSSID` is set in
+the central profile. `wp3-change-bssid.sh` safely updates the central, active
+and installed-default BSSID values while the AP is stopped, then applies and
+verifies the namespace interface address.
 
 `wp3-start.sh` supplies `-i wlan2` to the WP3 application. It does not edit the `interface` field in `config.ini`.
 

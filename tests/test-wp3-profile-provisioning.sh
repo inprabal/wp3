@@ -14,6 +14,7 @@ WP3_NETNS="wp3-ns"
 VETH_HOST="veth-wp3-host"
 VETH_NS="veth-wp3-ns"
 WP3_SSID="Zimperium-WP3-Lab"
+WP3_BSSID="02:11:22:33:44:55"
 WP3_CHANNEL="11"
 WP3_SUBNET="172.16.42.0/24"
 WP3_GATEWAY="172.16.42.1"
@@ -38,6 +39,7 @@ subnet=172.16.0.0
 
 [accesspoint]
 ssid=Zimperium-WP3-Lab
+bssid=BC:F6:85:03:36:5B
 channel=11
 interface=wlan2
 dhcpd_server=false
@@ -99,6 +101,7 @@ PATH="$TMPDIR:$PATH" "$PROVISIONER" \
 
 expected_lines=(
   "Network:            172.16.42.0/24"
+  "[accesspoint] bssid: 'BC:F6:85:03:36:5B' -> '02:11:22:33:44:55'"
   "[Class-B-Address] broadcast: '172.16.0.255' -> '172.16.42.255'"
   "[dhcp] range: '172.16.0.100/172.16.0.150' -> '172.16.42.100/172.16.42.150'"
   "listen-address=172.16.42.1"

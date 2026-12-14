@@ -16,6 +16,8 @@ WP3_CONFIG_FILE="${WP3_CONFIG_FILE:-$WP3_NETWORK_SCRIPT_DIR/wp3-isolation.conf}"
 # shellcheck disable=SC1090
 source "$WP3_CONFIG_FILE"
 
+WP3_BSSID="${WP3_BSSID:-}"
+
 required_variables=(
   WP3_INTERFACE
   UPLINK_INTERFACE
@@ -50,6 +52,7 @@ if ! derived_assignments="$(
   WP3_GATEWAY="$WP3_GATEWAY" \
   WP3_DHCP_START="$WP3_DHCP_START" \
   WP3_DHCP_END="$WP3_DHCP_END" \
+  WP3_BSSID="$WP3_BSSID" \
   WP3_CONFIGURED_NETMASK="${WP3_NETMASK:-}" \
   WP3_CONFIGURED_BROADCAST="${WP3_BROADCAST:-}" \
   TRANSIT_SUBNET="$TRANSIT_SUBNET" \
@@ -58,6 +61,7 @@ if ! derived_assignments="$(
   python3 - <<'PY'
 import ipaddress
 import os
+import re
 import shlex
 
 
@@ -90,6 +94,17 @@ dhcp_end = ipv4_address("WP3_DHCP_END")
 transit = ipv4_network("TRANSIT_SUBNET")
 transit_host = ipv4_address("TRANSIT_HOST_IP")
 transit_ns = ipv4_address("TRANSIT_NS_IP")
+bssid = os.environ["WP3_BSSID"].strip()
+
+if bssid:
+    if not re.fullmatch(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", bssid):
+        raise SystemExit("ERROR: WP3_BSSID must be a colon-separated MAC address")
+    octets = [int(part, 16) for part in bssid.split(":")]
+    if octets[0] & 1:
+        raise SystemExit("ERROR: WP3_BSSID must be a unicast address")
+    if not any(octets):
+        raise SystemExit("ERROR: WP3_BSSID must not be the all-zero address")
+    bssid = ":".join(f"{octet:02X}" for octet in octets)
 
 for label, address in (
     ("WP3_GATEWAY", gateway),
@@ -144,6 +159,7 @@ values = {
     "WP3_DHCP_START": str(dhcp_start),
     "WP3_DHCP_END": str(dhcp_end),
     "WP3_DHCP_RANGE": f"{dhcp_start}/{dhcp_end}",
+    "WP3_BSSID": bssid,
 }
 
 for key, value in values.items():
@@ -166,7 +182,8 @@ export \
   WP3_GATEWAY_CIDR \
   WP3_DHCP_START \
   WP3_DHCP_END \
-  WP3_DHCP_RANGE
+  WP3_DHCP_RANGE \
+  WP3_BSSID
 
 wp3_validate_client_ip() {
   local client_ip="${1:-}"
@@ -216,6 +233,7 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   cat <<PROFILE
 WP3 network configuration is valid.
 SSID:       $WP3_SSID
+BSSID:      ${WP3_BSSID:-adapter default}
 Interface:  $WP3_INTERFACE
 Namespace:  $WP3_NETNS
 Subnet:     $WP3_SUBNET

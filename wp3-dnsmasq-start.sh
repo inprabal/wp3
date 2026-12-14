@@ -15,9 +15,18 @@ echo "Starting WP3 DHCP/DNS service..."
 # Confirm the namespace and AP interface exist
 ip netns exec "$NAMESPACE" ip link show "$WP3_INTERFACE" >/dev/null
 
-# Prevent duplicate instances
-if ip netns exec "$NAMESPACE" pgrep -x dnsmasq >/dev/null 2>&1; then
-    echo "ERROR: dnsmasq is already running in $NAMESPACE"
+# Prevent duplicate instances. A network namespace is not a PID namespace, so
+# pgrep executed through ip netns can still see host processes.
+dnsmasq_pids=()
+while IFS= read -r pid; do
+    [[ -n "$pid" && -r "/proc/$pid/comm" ]] || continue
+    IFS= read -r process_name <"/proc/$pid/comm" || continue
+    [[ "$process_name" == "dnsmasq" ]] && dnsmasq_pids+=("$pid")
+done < <(ip netns pids "$NAMESPACE")
+
+if ((${#dnsmasq_pids[@]})); then
+    echo "ERROR: dnsmasq is already running in $NAMESPACE" >&2
+    printf '  PID: %s\n' "${dnsmasq_pids[@]}" >&2
     exit 1
 fi
 

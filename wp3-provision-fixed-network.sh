@@ -103,6 +103,7 @@ echo "Network:            $WP3_SUBNET"
 echo "Gateway:            $WP3_GATEWAY"
 echo "DHCP range:         $WP3_DHCP_START-$WP3_DHCP_END"
 echo "SSID:               $WP3_SSID"
+echo "BSSID:              ${WP3_BSSID:-adapter default}"
 echo "AP interface:       $WP3_INTERFACE"
 echo "Channel:            $WP3_CHANNEL"
 echo "Active WP3 config:  $WP3_CONFIG"
@@ -119,6 +120,7 @@ update_wp3_config() {
     "$MODE" \
     "$timestamp" \
     "$WP3_SSID" \
+    "$WP3_BSSID" \
     "$WP3_INTERFACE" \
     "$WP3_CHANNEL" \
     "$WP3_NETWORK_ADDRESS" \
@@ -139,14 +141,15 @@ path = Path(sys.argv[1])
 mode = sys.argv[2]
 timestamp = sys.argv[3]
 ssid = sys.argv[4]
-interface = sys.argv[5]
-channel = sys.argv[6]
-network_address = sys.argv[7]
-netmask = sys.argv[8]
-broadcast = sys.argv[9]
-gateway = sys.argv[10]
-dhcp_start = sys.argv[11]
-dhcp_end = sys.argv[12]
+bssid = sys.argv[5]
+interface = sys.argv[6]
+channel = sys.argv[7]
+network_address = sys.argv[8]
+netmask = sys.argv[9]
+broadcast = sys.argv[10]
+gateway = sys.argv[11]
+dhcp_start = sys.argv[12]
+dhcp_end = sys.argv[13]
 
 try:
     with path.open(encoding="utf-8") as handle:
@@ -204,6 +207,9 @@ section_updates = {
         "skip_inactivity_poll": "1",
     },
 }
+
+if bssid:
+    section_updates["accesspoint"]["bssid"] = bssid
 
 sections = []
 for index, line in enumerate(lines):
