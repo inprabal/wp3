@@ -5,11 +5,11 @@
 **Configuration:** `/home/kali/.config/wifipumpkin3/config/app/config.ini`
 **Network namespace:** `wp3-ns`  
 **AP interface:** `wlan2`  
-**Default AP network:** `172.16.0.0/24`
-**Default AP gateway:** `172.16.0.1`
+**Default AP network:** `172.16.42.0/24`
+**Default AP gateway:** `172.16.42.1`
 
 The current operator-facing network source is `wp3-isolation.conf`, including
-the optional AP BSSID managed by `wp3-change-bssid.sh`.
+the optional AP BSSID and split gateway identity.
 `wp3-network-config.sh` validates it and derives the netmask, broadcast,
 gateway CIDR and DHCP range used by runtime consumers. Use
 `wp3-provision-fixed-network.sh` to render WP3/dnsmasq files and follow
@@ -41,7 +41,7 @@ File:
 | Section | Current range | Gateway | Netmask |
 |---|---|---|---|
 | Class-A-Address | 10.0.0.20–10.0.0.50 | 10.0.0.1 | 255.0.0.0 |
-| Class-B-Address | 172.16.0.100–172.16.0.150 | 172.16.0.1 | 255.240.0.0 |
+| Class-B-Address | 172.16.42.100–172.16.42.150 | 172.16.42.1 | 255.255.255.0 |
 | Class-C-Address | 192.168.0.100–192.168.0.150 | 192.168.0.1 | 255.255.255.0 |
 
 All three sections also contain broadcast and lease-duration settings.
@@ -57,11 +57,11 @@ The origin of the three address-class sections remains to be established.
 | Field | Current value |
 |---|---|
 | classtype | C |
-| subnet | 172.16.0.0 |
+| subnet | 172.16.42.0 |
 | netmask | 255.255.255.0 |
-| broadcast | 172.16.0.255 |
-| router | 172.16.0.1 |
-| range | 172.16.0.100/172.16.0.150 |
+| broadcast | 172.16.42.255 |
+| router | 172.16.42.1 |
+| range | 172.16.42.100/172.16.42.150 |
 | leasetimeDef | 600 |
 | leasetimeMax | 7200 |
 
@@ -113,6 +113,31 @@ verifies the namespace interface address.
 `wp3-start.sh` supplies `-i wlan2` to the WP3 application. It does not edit the `interface` field in `config.ini`.
 
 The `status_ap=false` entry is a stored configuration value; it is not, by itself, proof that the AP is stopped.
+
+### 2.3.1 Optional split AP/gateway identity
+
+Legacy mode leaves `WP3_GATEWAY_INTERFACE` empty, derives the client interface
+from `WP3_INTERFACE`, and keeps the AP BSSID and gateway MAC on one interface.
+
+Split mode requires:
+
+```bash
+WP3_BSSID="00:1a:2b:3c:4d:5e"
+WP3_GATEWAY_INTERFACE="br-wp3"
+WP3_GATEWAY_MAC="00:13:37:aa:b1:80"
+WP3_ALLOW_GLOBAL_MACS="true"
+```
+
+`wp3-configure-split-identity.sh` is the supported dry-run-first workflow.
+`wp3-provision-fixed-network.sh` adds `bridge=br-wp3` to hostapd and binds
+dnsmasq to the bridge. `wp3-identity-topology.sh` creates the bridge, preserves
+the original radio identity in protected state, attaches `wlan2`, and moves
+the gateway address to the bridge. `wp3-start.sh` prepares and reconciles this
+topology automatically.
+
+Both example addresses are globally administered vendor MACs. Use them only
+with explicit `--allow-global-macs` consent, in an isolated authorized lab,
+and while the device being represented is powered off.
 
 ### 2.4 `[ap_mode]`
 
@@ -230,9 +255,9 @@ Known runtime topology:
 |---|---|
 | Namespace | wp3-ns |
 | AP interface | wlan2 |
-| AP gateway | 172.16.0.1/24 |
-| Client network | 172.16.0.0/24 |
-| DHCP range | 172.16.0.100–172.16.0.150 |
+| AP gateway | 172.16.42.1/24 |
+| Client network | 172.16.42.0/24 |
+| DHCP range | 172.16.42.100–172.16.42.150 |
 | Host/namespace veth network | 169.254.250.0/30 |
 | Namespace-side veth | 169.254.250.2 |
 | Host-side veth | 169.254.250.1 |
@@ -249,8 +274,8 @@ These helpers apply runtime rules inside `wp3-ns`. They do not write persistent 
 
 Installs namespace INPUT permissions for:
 - DHCP client requests arriving on `wlan2`.
-- DNS UDP requests to `172.16.0.1`.
-- DNS TCP requests to `172.16.0.1`.
+- DNS UDP requests to `172.16.42.1`.
+- DNS TCP requests to `172.16.42.1`.
 - Established upstream UDP DNS replies from 1.1.1.1 and 8.8.8.8 arriving on the namespace veth.
 
 Uses rule checks before insertion to avoid duplicates.
@@ -263,7 +288,7 @@ This is HTTP redirection only. It does not configure HTTPS redirection or launch
 
 ### 5.3 `wp3-portal-firewall.sh`
 
-Allows TCP port 8080 traffic from `172.16.0.0/24` arriving on `wlan2` to reach `172.16.0.1`.
+Allows TCP port 8080 traffic from `172.16.42.0/24` arriving on the client-facing interface to reach `172.16.42.1`.
 
 It does not start the portal or create the HTTP redirection rule.
 
@@ -410,7 +435,7 @@ It:
 - Checks namespace and wireless interface availability.
 - Starts WP3 in tmux.
 - Waits for the operator to start the AP.
-- Checks for `172.16.0.1/24` on `wlan2`.
+- Checks for `172.16.42.1/24` on the configured client-facing interface.
 - Starts dnsmasq if necessary.
 - Applies the established INPUT rule.
 - Calls the runtime firewall helpers.

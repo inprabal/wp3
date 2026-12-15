@@ -17,6 +17,9 @@ WP3_CONFIG_FILE="${WP3_CONFIG_FILE:-$WP3_NETWORK_SCRIPT_DIR/wp3-isolation.conf}"
 source "$WP3_CONFIG_FILE"
 
 WP3_BSSID="${WP3_BSSID:-}"
+WP3_GATEWAY_INTERFACE="${WP3_GATEWAY_INTERFACE:-$WP3_INTERFACE}"
+WP3_GATEWAY_MAC="${WP3_GATEWAY_MAC:-}"
+WP3_ALLOW_GLOBAL_MACS="${WP3_ALLOW_GLOBAL_MACS:-false}"
 
 required_variables=(
   WP3_INTERFACE
@@ -53,6 +56,10 @@ if ! derived_assignments="$(
   WP3_DHCP_START="$WP3_DHCP_START" \
   WP3_DHCP_END="$WP3_DHCP_END" \
   WP3_BSSID="$WP3_BSSID" \
+  WP3_INTERFACE="$WP3_INTERFACE" \
+  WP3_GATEWAY_INTERFACE="$WP3_GATEWAY_INTERFACE" \
+  WP3_GATEWAY_MAC="$WP3_GATEWAY_MAC" \
+  WP3_ALLOW_GLOBAL_MACS="$WP3_ALLOW_GLOBAL_MACS" \
   WP3_CONFIGURED_NETMASK="${WP3_NETMASK:-}" \
   WP3_CONFIGURED_BROADCAST="${WP3_BROADCAST:-}" \
   TRANSIT_SUBNET="$TRANSIT_SUBNET" \
@@ -95,16 +102,55 @@ transit = ipv4_network("TRANSIT_SUBNET")
 transit_host = ipv4_address("TRANSIT_HOST_IP")
 transit_ns = ipv4_address("TRANSIT_NS_IP")
 bssid = os.environ["WP3_BSSID"].strip()
+gateway_interface = os.environ["WP3_GATEWAY_INTERFACE"].strip()
+gateway_mac = os.environ["WP3_GATEWAY_MAC"].strip()
+allow_global_macs = os.environ["WP3_ALLOW_GLOBAL_MACS"].strip().lower()
 
-if bssid:
-    if not re.fullmatch(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", bssid):
-        raise SystemExit("ERROR: WP3_BSSID must be a colon-separated MAC address")
-    octets = [int(part, 16) for part in bssid.split(":")]
+if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,15}", gateway_interface):
+    raise SystemExit("ERROR: WP3_GATEWAY_INTERFACE must be a valid interface name")
+if allow_global_macs not in {"true", "false"}:
+    raise SystemExit("ERROR: WP3_ALLOW_GLOBAL_MACS must be true or false")
+
+
+def normalize_mac(name, value):
+    if not value:
+        return "", []
+    if not re.fullmatch(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", value):
+        raise SystemExit(f"ERROR: {name} must be a colon-separated MAC address")
+    octets = [int(part, 16) for part in value.split(":")]
     if octets[0] & 1:
-        raise SystemExit("ERROR: WP3_BSSID must be a unicast address")
+        raise SystemExit(f"ERROR: {name} must be a unicast address")
     if not any(octets):
-        raise SystemExit("ERROR: WP3_BSSID must not be the all-zero address")
-    bssid = ":".join(f"{octet:02X}" for octet in octets)
+        raise SystemExit(f"ERROR: {name} must not be the all-zero address")
+    return ":".join(f"{octet:02X}" for octet in octets), octets
+
+
+bssid, bssid_octets = normalize_mac("WP3_BSSID", bssid)
+gateway_mac, gateway_mac_octets = normalize_mac(
+    "WP3_GATEWAY_MAC", gateway_mac
+)
+split_identity = gateway_interface != os.environ["WP3_INTERFACE"]
+
+if split_identity:
+    if not bssid:
+        raise SystemExit("ERROR: Split identity mode requires WP3_BSSID")
+    if not gateway_mac:
+        raise SystemExit("ERROR: Split identity mode requires WP3_GATEWAY_MAC")
+    if bssid == gateway_mac:
+        raise SystemExit(
+            "ERROR: Split identity mode requires different BSSID and gateway MAC"
+        )
+    if (
+        not bssid_octets[0] & 2 or not gateway_mac_octets[0] & 2
+    ) and allow_global_macs != "true":
+        raise SystemExit(
+            "ERROR: Globally administered split-identity MACs require "
+            "WP3_ALLOW_GLOBAL_MACS=true"
+        )
+elif gateway_mac:
+    raise SystemExit(
+        "ERROR: WP3_GATEWAY_MAC requires a distinct WP3_GATEWAY_INTERFACE"
+    )
 
 for label, address in (
     ("WP3_GATEWAY", gateway),
@@ -160,6 +206,11 @@ values = {
     "WP3_DHCP_END": str(dhcp_end),
     "WP3_DHCP_RANGE": f"{dhcp_start}/{dhcp_end}",
     "WP3_BSSID": bssid,
+    "WP3_GATEWAY_INTERFACE": gateway_interface,
+    "WP3_GATEWAY_MAC": gateway_mac,
+    "WP3_ALLOW_GLOBAL_MACS": allow_global_macs,
+    "WP3_SPLIT_IDENTITY": "true" if split_identity else "false",
+    "WP3_CLIENT_INTERFACE": gateway_interface,
 }
 
 for key, value in values.items():
@@ -172,6 +223,22 @@ fi
 eval "$derived_assignments"
 unset derived_assignments
 
+if [[ "$WP3_SPLIT_IDENTITY" == "true" ]]; then
+  for reserved_interface in \
+    "$UPLINK_INTERFACE" "$VETH_HOST" "$VETH_NS" lo; do
+    [[ "$WP3_GATEWAY_INTERFACE" != "$reserved_interface" ]] || {
+      echo "ERROR: WP3_GATEWAY_INTERFACE conflicts with reserved interface: $reserved_interface" >&2
+      return 1 2>/dev/null || exit 1
+    }
+  done
+  for protected_interface in "${PROTECTED_INTERFACES[@]:-}"; do
+    [[ "$WP3_GATEWAY_INTERFACE" != "$protected_interface" ]] || {
+      echo "ERROR: WP3_GATEWAY_INTERFACE conflicts with protected interface: $protected_interface" >&2
+      return 1 2>/dev/null || exit 1
+    }
+  done
+fi
+
 export \
   WP3_SUBNET \
   WP3_NETWORK_ADDRESS \
@@ -183,7 +250,12 @@ export \
   WP3_DHCP_START \
   WP3_DHCP_END \
   WP3_DHCP_RANGE \
-  WP3_BSSID
+  WP3_BSSID \
+  WP3_GATEWAY_INTERFACE \
+  WP3_GATEWAY_MAC \
+  WP3_ALLOW_GLOBAL_MACS \
+  WP3_SPLIT_IDENTITY \
+  WP3_CLIENT_INTERFACE
 
 wp3_validate_client_ip() {
   local client_ip="${1:-}"
@@ -235,6 +307,8 @@ WP3 network configuration is valid.
 SSID:       $WP3_SSID
 BSSID:      ${WP3_BSSID:-adapter default}
 Interface:  $WP3_INTERFACE
+Client IF:  $WP3_CLIENT_INTERFACE
+Gateway MAC:${WP3_GATEWAY_MAC:-interface default}
 Namespace:  $WP3_NETNS
 Subnet:     $WP3_SUBNET
 Gateway:    $WP3_GATEWAY_CIDR

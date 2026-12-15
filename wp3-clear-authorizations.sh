@@ -46,16 +46,16 @@ else
                -s "$client/32" -p tcp --dport 80 \
                -j REDIRECT --to-ports 8081 2>/dev/null ||
            ip netns exec "$NS" iptables -C WP3_MITM_INPUT \
-               -i "$WP3_INTERFACE" -s "$client/32" -p tcp --dport 8081 \
+               -i "$WP3_CLIENT_INTERFACE" -s "$client/32" -p tcp --dport 8081 \
                -m conntrack --ctorigdstport 80 -j ACCEPT 2>/dev/null ||
            ip netns exec "$NS" iptables -t nat -C WP3_MITM \
                -s "$client/32" -p tcp --dport 443 \
                -j REDIRECT --to-ports 8081 2>/dev/null ||
            ip netns exec "$NS" iptables -C WP3_MITM_INPUT \
-               -i "$WP3_INTERFACE" -s "$client/32" -p tcp --dport 8081 \
+               -i "$WP3_CLIENT_INTERFACE" -s "$client/32" -p tcp --dport 8081 \
                -m conntrack --ctorigdstport 443 -j ACCEPT 2>/dev/null ||
            ip netns exec "$NS" iptables -C WP3_MITM_QUIC \
-               -i "$WP3_INTERFACE" -s "$client/32" -p udp --dport 443 \
+               -i "$WP3_CLIENT_INTERFACE" -s "$client/32" -p udp --dport 443 \
                -j REJECT --reject-with icmp-port-unreachable 2>/dev/null; then
             proxy_state_present=true
             break

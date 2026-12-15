@@ -1,0 +1,15 @@
+--- a/usr/lib/python3/dist-packages/wifipumpkin3/core/wirelessmode/static.py
++++ b/usr/lib/python3/dist-packages/wifipumpkin3/core/wirelessmode/static.py
+@@ -225,6 +225,12 @@
+         for line in self.SettingsAP["interface"]:
+             result = run(line, shell=True, capture_output=True, text=True)
+             if result.returncode != 0:
++                if (
++                    line.startswith("route add ")
++                    and "SIOCADDRT: File exists" in result.stderr
++                ):
++                    print("WP3 interface route already exists: {}".format(line))
++                    continue
+                 raise RuntimeError(
+                     "WP3 interface command failed: {}: {}".format(
+                         line, result.stderr.strip()

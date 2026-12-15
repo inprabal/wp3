@@ -11,6 +11,7 @@ ROOT="$SCRIPT_DIR"
 source "$ROOT/wp3-network-config.sh"
 NS="$WP3_NETNS"
 AP="$WP3_INTERFACE"
+CLIENT="$WP3_CLIENT_INTERFACE"
 PORTAL_IP="$WP3_GATEWAY"
 PORTAL_PORT="8080"
 PROXY_MODE_HELPER="$ROOT/mitmproxy/wp3-mitmproxy-mode.sh"
@@ -68,11 +69,45 @@ else
     fail "$AP interface is not UP"
 fi
 
-if sudo ip netns exec "$NS" ip -4 addr show "$AP" |
+if [[ "$WP3_SPLIT_IDENTITY" == "true" ]]; then
+    if sudo ip netns exec "$NS" ip link show "$CLIENT" 2>/dev/null |
+       grep -q 'UP'; then
+        pass "$CLIENT gateway bridge is UP"
+    else
+        fail "$CLIENT gateway bridge is not UP"
+    fi
+
+    runtime_ap_mac="$(
+        sudo ip netns exec "$NS" cat "/sys/class/net/$AP/address"
+    )"
+    if [[ "$runtime_ap_mac" == "${WP3_BSSID,,}" ]]; then
+        pass "$AP uses configured BSSID $WP3_BSSID"
+    else
+        fail "$AP does not use configured BSSID $WP3_BSSID"
+    fi
+
+    runtime_gateway_mac="$(
+        sudo ip netns exec "$NS" cat "/sys/class/net/$CLIENT/address"
+    )"
+    if [[ "$runtime_gateway_mac" == "${WP3_GATEWAY_MAC,,}" ]]; then
+        pass "$CLIENT uses configured gateway MAC $WP3_GATEWAY_MAC"
+    else
+        fail "$CLIENT does not use configured gateway MAC $WP3_GATEWAY_MAC"
+    fi
+
+    if sudo ip netns exec "$NS" ip -o link show "$AP" |
+       grep -q " master $CLIENT "; then
+        pass "$AP is attached to $CLIENT"
+    else
+        fail "$AP is not attached to $CLIENT"
+    fi
+fi
+
+if sudo ip netns exec "$NS" ip -4 addr show "$CLIENT" |
    grep -Fq "$WP3_GATEWAY_CIDR"; then
-    pass "$AP has $WP3_GATEWAY_CIDR"
+    pass "$CLIENT has $WP3_GATEWAY_CIDR"
 else
-    fail "Expected AP address $WP3_GATEWAY_CIDR missing"
+    fail "Expected gateway address $WP3_GATEWAY_CIDR missing on $CLIENT"
 fi
 
 if sudo ip netns exec "$NS" pgrep -af hostapd | grep -v grep; then
@@ -128,7 +163,7 @@ section "6. FIREWALL FORWARD"
 
 sudo ip netns exec "$NS" iptables -S FORWARD
 
-if sudo ip netns exec "$NS" iptables -C FORWARD -i "$AP" -j WP3_AUTH 2>/dev/null; then
+if sudo ip netns exec "$NS" iptables -C FORWARD -i "$CLIENT" -j WP3_AUTH 2>/dev/null; then
     pass "AP traffic routed through WP3_AUTH"
 else
     fail "WP3_AUTH forwarding hook missing"
@@ -155,7 +190,7 @@ section "8. NAT AND CAPTIVE REDIRECTION"
 sudo ip netns exec "$NS" iptables -t nat -S
 
 if sudo ip netns exec "$NS" iptables -t nat -C PREROUTING \
-    -i "$AP" -p tcp --dport 80 -j WP3_CAPTIVE 2>/dev/null; then
+    -i "$CLIENT" -p tcp --dport 80 -j WP3_CAPTIVE 2>/dev/null; then
     pass "HTTP traffic enters WP3_CAPTIVE"
 else
     fail "Captive portal PREROUTING hook missing"
@@ -196,7 +231,7 @@ else
         orphaned_proxy=1
     fi
     if sudo ip netns exec "$NS" iptables -t nat -C PREROUTING \
-        -i "$AP" -p tcp --dport 443 -j WP3_MITM 2>/dev/null; then
+        -i "$CLIENT" -p tcp --dport 443 -j WP3_MITM 2>/dev/null; then
         fail "TCP/443 WP3_MITM hook exists while proxy mode is inactive"
         orphaned_proxy=1
     fi

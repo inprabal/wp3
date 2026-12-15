@@ -117,6 +117,11 @@ if [[ "$ACTION" == "attach" ]]; then
   echo "NetworkManager will release the interface when available."
   confirmation="MOVE-WP3-INTERFACE"
 else
+  if [[ -f "$WP3_STATE_DIR/split-identity.state" ]]; then
+    echo "ERROR: Split identity topology is active." >&2
+    echo "Stop WP3, then run wp3-identity-topology.sh restore --apply first." >&2
+    exit 1
+  fi
   if [[ "$host_has_interface" == true && "$namespace_has_interface" == false ]]; then
     echo "[OK] $WP3_INTERFACE is already in the host namespace."
     exit 0

@@ -78,6 +78,7 @@ phishkin3=false
 pumpkinproxy=false
 
 [hostapd_config]
+bridge=stale-bridge
 hw_mode=g
 ieee80211n=1
 wmm_enabled=1
@@ -104,6 +105,7 @@ expected_lines=(
   "[accesspoint] bssid: 'BC:F6:85:03:36:5B' -> '02:11:22:33:44:55'"
   "[Class-B-Address] broadcast: '172.16.0.255' -> '172.16.42.255'"
   "[dhcp] range: '172.16.0.100/172.16.0.150' -> '172.16.42.100/172.16.42.150'"
+  "[hostapd_config] bridge: 'stale-bridge' -> <removed>"
   "listen-address=172.16.42.1"
   "dhcp-range=172.16.42.100,172.16.42.150,255.255.255.0,10m"
   "dhcp-option=option:router,172.16.42.1"
@@ -112,6 +114,30 @@ expected_lines=(
 for expected in "${expected_lines[@]}"; do
   grep -Fq "$expected" "$TMPDIR/output" || {
     echo "[FAIL] Missing expected output: $expected" >&2
+    exit 1
+  }
+done
+
+cat >>"$TMPDIR/network.conf" <<'EOF'
+WP3_GATEWAY_INTERFACE="br-wp3"
+WP3_GATEWAY_MAC="02:AA:BB:CC:DD:EE"
+EOF
+
+PATH="$TMPDIR:$PATH" "$PROVISIONER" \
+  --network-config "$TMPDIR/network.conf" \
+  --wp3-config "$TMPDIR/wp3.ini" \
+  --wp3-default-config "$TMPDIR/default.ini" \
+  --dnsmasq-config "$TMPDIR/dnsmasq.conf" >"$TMPDIR/split-output"
+
+split_expected_lines=(
+  "Gateway interface:  br-wp3"
+  "[hostapd_config] bridge: 'stale-bridge' -> 'br-wp3'"
+  "interface=br-wp3"
+)
+
+for expected in "${split_expected_lines[@]}"; do
+  grep -Fq "$expected" "$TMPDIR/split-output" || {
+    echo "[FAIL] Missing split-identity output: $expected" >&2
     exit 1
   }
 done

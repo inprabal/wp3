@@ -9,6 +9,7 @@ ROOT="/home/kali/wifipumpkin3"
 source "$ROOT/wp3-network-config.sh"
 NS="$WP3_NETNS"
 AP="$WP3_INTERFACE"
+CLIENT="$WP3_CLIENT_INTERFACE"
 LOGDIR="/var/log/wp3"
 PROXY_MODE="portal"
 PROXY_RULE_MODE="none"
@@ -56,7 +57,7 @@ if [[ "$PROXY_MODE" == "portal" ]] &&
      sudo ip netns exec "$NS" iptables -S WP3_MITM_INPUT >/dev/null 2>&1 ||
      sudo ip netns exec "$NS" iptables -S WP3_MITM_QUIC >/dev/null 2>&1 ||
      sudo ip netns exec "$NS" iptables -t nat -C PREROUTING \
-         -i "$AP" -p tcp --dport 443 -j WP3_MITM 2>/dev/null ||
+         -i "$CLIENT" -p tcp --dport 443 -j WP3_MITM 2>/dev/null ||
      sudo ip netns exec "$NS" iptables -t nat -S WP3_MITM 2>/dev/null |
          grep -q -- '--to-ports 8081'; }; then
     echo "ERROR: mitmproxy runtime state is already active."
@@ -73,6 +74,8 @@ sudo ip netns exec "$NS" ip link show "$AP" >/dev/null 2>&1 || {
     echo "ERROR: $AP is unavailable inside $NS."
     exit 1
 }
+
+sudo "$ROOT/wp3-identity-topology.sh" prepare --apply
 
 sudo install -d -o kali -g kali "$LOGDIR"
 
@@ -100,11 +103,13 @@ read -r -p "Press ENTER when ready to attach to WP3..."
 sudo tmux attach-session -t wp3
 
 echo
-echo "Checking AP interface..."
+echo "Reconciling and checking client gateway interface..."
 
-if ! sudo ip netns exec "$NS" ip -4 addr show dev "$AP" |
+sudo "$ROOT/wp3-identity-topology.sh" reconcile --apply
+
+if ! sudo ip netns exec "$NS" ip -4 addr show dev "$CLIENT" |
     grep -Fq "$WP3_GATEWAY_CIDR"; then
-    echo "ERROR: AP address $WP3_GATEWAY_CIDR not found."
+    echo "ERROR: Gateway address $WP3_GATEWAY_CIDR not found on $CLIENT."
     echo "Firewall initialization aborted."
     exit 1
 fi

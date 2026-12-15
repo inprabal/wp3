@@ -78,11 +78,11 @@ flowchart TB
 | Namespace | `wp3-ns` |
 | Host veth | `veth-wp3-host` |
 | Namespace veth | `veth-wp3-ns` |
-| AP subnet | `172.16.0.0/24` |
-| AP gateway | `172.16.0.1` |
+| AP subnet | `172.16.42.0/24` |
+| AP gateway | `172.16.42.1` |
 | AP netmask | `255.255.255.0` |
-| AP broadcast | `172.16.0.255` |
-| DHCP pool | `172.16.0.100–172.16.0.150` |
+| AP broadcast | `172.16.42.255` |
+| DHCP pool | `172.16.42.100–172.16.42.150` |
 | Transit subnet | `169.254.250.0/30` |
 | Host transit IP | `169.254.250.1` |
 | Namespace transit IP | `169.254.250.2` |
@@ -136,16 +136,20 @@ helper and is not part of the configurable migration path.
 | `wp3-preflight.sh` | Preliminary system and interface readiness checks |
 | `wp3-wifi-inventory.sh` | Read-only Wi-Fi chipset, mode, channel, power, signal and Raspberry Pi health inventory |
 | `wp3-arp-table.sh` | Read-only neighbor, associated-station, DHCP lease and authorized-client address report |
+| `wp3-android-network-snapshot.sh` | Captures bounded Android/ADB Wi-Fi evidence for AP comparisons |
 | `wp3-change-bssid.sh` | Dry-run-first stopped-AP BSSID change with backups, verification and rollback |
+| `wp3-configure-split-identity.sh` | Dry-run-first enable/disable workflow for separate AP BSSID and gateway MAC identities |
 | `wp3-configure-dhcp.sh` | Network conflict checks and DHCP configuration |
 | `wp3-network-config.sh` | Validates the central profile and derives network values |
 | `wp3-provision-fixed-network.sh` | Idempotently synchronizes the supported fixed WP3 application profile and dnsmasq network |
+| `wp3-route-exists-idempotent.patch` | Allows preserved split-topology restarts while retaining fatal handling for other route errors |
 | `wp3-migrate-network.sh` | Dry-run-first in-place AP-network migration without topology rebuild |
 | `wp3-bootstrap-kali.sh` | Bootstraps packages and host prerequisites on a fresh Kali installation |
 | `wp3-install-fixed-deployment.sh` | Dry-run-first clean-install orchestrator for the fixed deployment |
 | `wp3-audit.sh` | Broader system and network audit |
 | `FRESH_KALI_INSTALL.md` | End-to-end clean-machine installation and validation procedure |
 | `IN_PLACE_NETWORK_MIGRATION.md` | Stepwise configurable subnet migration and postconditions |
+| `SPLIT_IDENTITY.md` | Split BSSID/gateway-MAC enable, verification, comparison and rollback runbook |
 | `CHEAT_SHEET.md` | Concise operator command reference for routine lifecycle, clients, policies, verification and recovery |
 
 ### 4.2 Network isolation
@@ -156,6 +160,7 @@ helper and is not part of the configurable migration path.
 | `wp3-isolation-preflight.sh` | Checks prerequisites before isolation setup |
 | `wp3-isolation-setup.sh` | Creates namespace, virtual links, routes and isolation infrastructure |
 | `wp3-interface-handoff.sh` | Safely moves the dedicated AP interface into or out of the namespace |
+| `wp3-identity-topology.sh` | Transactionally prepares, reconciles, verifies and restores the optional gateway bridge |
 | `wp3-isolation-rollback.sh` | Reverses isolation setup and restores previous state |
 | `ISOLATION_ROLLBACK_REBUILD_RUNBOOK.md` | End-to-end operator procedure for safe rollback and captive portal rebuild |
 
@@ -306,6 +311,27 @@ active and installed-default profiles, changes the namespace interface address,
 verifies every update and rolls back on failure. Restart WP3 afterward and
 confirm the generated hostapd configuration and advertised BSSID.
 
+For an isolated split-identity lab, use:
+
+```bash
+./wp3-configure-split-identity.sh enable --allow-global-macs
+sudo ./wp3-configure-split-identity.sh enable \
+  --allow-global-macs --apply
+```
+
+The default split profile advertises `00:1a:2b:3c:4d:5e` on the physical AP
+interface and uses `00:13:37:aa:b1:80` on `br-wp3` for the gateway. The startup
+workflow creates the bridge, attaches the AP, and moves the gateway IP to the
+bridge before DHCP and firewall services start. Restore the original topology
+after stopping WP3:
+
+```bash
+sudo ./wp3-configure-split-identity.sh disable --apply
+```
+
+These globally administered addresses require explicit opt-in and must be used
+only in an authorized isolated lab while the represented device is powered off.
+
 ### 4.6 Core software patch
 
 | File | Responsibility |
@@ -314,7 +340,7 @@ confirm the generated hostapd configuration and advertised BSSID.
 | `wp3-core-20261120.patch.sha256` | Patch integrity checksum |
 
 The core patch is separate from the operational scripts. Two installation
-layers currently support the established `172.16.0.0/24` deployment:
+layers currently support the established `172.16.42.0/24` deployment:
 
 - `wp3-bootstrap-kali.sh` starts from a fresh Kali installation, installs the
   Kali `wifipumpkin3` package and supporting packages, configures host
@@ -433,7 +459,7 @@ flowchart TD
     H --> I["User attaches to console"]
     I --> J["User types start"]
     J --> K["Wait for user to detach"]
-    K --> L["Verify 172.16.0.1/24"]
+    K --> L["Verify 172.16.42.1/24"]
     L --> M["Start dnsmasq"]
     M --> N["Add ESTABLISHED,RELATED INPUT rule"]
     N --> O["wp3-ap-services-firewall.sh"]
@@ -460,7 +486,7 @@ flowchart TD
 | 5 | Create log directory | `/var/log/wp3` |
 | 6 | Launch WP3 | tmux session `wp3` |
 | 7 | Start AP | User enters `start` |
-| 8 | Verify AP gateway | `172.16.0.1/24` |
+| 8 | Verify AP gateway | `172.16.42.1/24` |
 | 9 | Start DHCP/DNS | `wp3-dnsmasq-start.sh` |
 | 10 | Permit return traffic | INPUT `ESTABLISHED,RELATED` |
 | 11 | AP firewall | `wp3-ap-services-firewall.sh` |
@@ -568,11 +594,11 @@ HTTPS redirect/accept and QUIC-reject client sets.
 ### Revoking client authorization
 
 Revoke one client by supplying its address from the WP3 DHCP pool
-(`172.16.0.100` through `172.16.0.150`):
+(`172.16.42.100` through `172.16.42.150`):
 
 ```bash
 cd /home/kali/wifipumpkin3
-sudo ./wp3-revoke.sh 172.16.0.105
+sudo ./wp3-revoke.sh 172.16.42.105
 ```
 
 The revoke helper removes the client's managed mitmproxy HTTP, HTTPS and QUIC
@@ -799,7 +825,7 @@ The script checks for each exact rule before deleting it.
 
 Checks for the exact WP3 route:
 
-`172.16.0.0/24 via 169.254.250.2 dev veth-wp3-host`
+`172.16.42.0/24 via 169.254.250.2 dev veth-wp3-host`
 
 Deletes it only when the recorded route matches the expected configuration.
 
@@ -1023,7 +1049,7 @@ The script explicitly avoids starting or stopping WP3, modifying network configu
 | Parameter | Default |
 |---|---|
 | Wireless interface | `wlan2` |
-| Planned AP subnet | `172.16.0.0/24` |
+| Planned AP subnet | `172.16.42.0/24` |
 | WP3 application configuration | `/home/kali/.config/wifipumpkin3/config/app/config.ini` |
 | Proxy configuration | `/home/kali/.config/wifipumpkin3/config/app/pumpkinproxy.ini` |
 | Installed WP3 source | `/usr/lib/python3/dist-packages/wifipumpkin3` |
@@ -1263,9 +1289,9 @@ Stage 1 setup does not:
 | Protected interfaces | `eth0`, `wlan0` |
 | Host veth | `veth-wp3-host` |
 | Namespace veth | `veth-wp3-ns` |
-| AP subnet | `172.16.0.0/24` |
-| AP gateway | `172.16.0.1` |
-| DHCP pool | `172.16.0.100–172.16.0.150` |
+| AP subnet | `172.16.42.0/24` |
+| AP gateway | `172.16.42.1` |
+| DHCP pool | `172.16.42.100–172.16.42.150` |
 | Transit subnet | `169.254.250.0/30` |
 | Host transit IP | `169.254.250.1` |
 | Namespace transit IP | `169.254.250.2` |

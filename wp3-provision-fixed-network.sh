@@ -105,6 +105,8 @@ echo "DHCP range:         $WP3_DHCP_START-$WP3_DHCP_END"
 echo "SSID:               $WP3_SSID"
 echo "BSSID:              ${WP3_BSSID:-adapter default}"
 echo "AP interface:       $WP3_INTERFACE"
+echo "Gateway interface:  $WP3_CLIENT_INTERFACE"
+echo "Gateway MAC:        ${WP3_GATEWAY_MAC:-interface default}"
 echo "Channel:            $WP3_CHANNEL"
 echo "Active WP3 config:  $WP3_CONFIG"
 echo "Default WP3 config: $WP3_DEFAULT_CONFIG"
@@ -128,7 +130,9 @@ update_wp3_config() {
     "$WP3_BROADCAST" \
     "$WP3_GATEWAY" \
     "$WP3_DHCP_START" \
-    "$WP3_DHCP_END" <<'PY'
+    "$WP3_DHCP_END" \
+    "$WP3_CLIENT_INTERFACE" \
+    "$WP3_SPLIT_IDENTITY" <<'PY'
 import os
 from pathlib import Path
 import re
@@ -150,6 +154,8 @@ broadcast = sys.argv[10]
 gateway = sys.argv[11]
 dhcp_start = sys.argv[12]
 dhcp_end = sys.argv[13]
+gateway_interface = sys.argv[14]
+split_identity = sys.argv[15] == "true"
 
 try:
     with path.open(encoding="utf-8") as handle:
@@ -210,6 +216,8 @@ section_updates = {
 
 if bssid:
     section_updates["accesspoint"]["bssid"] = bssid
+if split_identity:
+    section_updates["hostapd_config"]["bridge"] = gateway_interface
 
 sections = []
 for index, line in enumerate(lines):
@@ -264,6 +272,35 @@ for section, updates in section_updates.items():
             for name, index in sections
         ]
 
+if not split_identity:
+    sections = []
+    for index, line in enumerate(lines):
+        match = re.match(r"^\s*\[([^\]]+)\]\s*$", line)
+        if match:
+            sections.append((match.group(1), index))
+    starts = [index for name, index in sections if name == "hostapd_config"]
+    start = starts[0]
+    end = next(
+        (index for _, index in sections if index > start),
+        len(lines),
+    )
+    bridge_pattern = re.compile(r"^\s*bridge\s*=(.*?)(\r?\n)?$")
+    bridge_matches = [
+        (index, bridge_pattern.match(lines[index]))
+        for index in range(start + 1, end)
+        if bridge_pattern.match(lines[index])
+    ]
+    if len(bridge_matches) > 1:
+        raise SystemExit(
+            f"ERROR: Duplicate [hostapd_config] bridge entries in {path}"
+        )
+    if bridge_matches:
+        index, match = bridge_matches[0]
+        changes.append(
+            f"[hostapd_config] bridge: {match.group(1).strip()!r} -> <removed>"
+        )
+        del lines[index]
+
 if not changes:
     print(f"[OK] {path}: already configured")
     raise SystemExit(0)
@@ -309,7 +346,7 @@ update_wp3_config "$WP3_DEFAULT_CONFIG"
 
 dnsmasq_content="$(cat <<EOF
 # Managed by wp3-provision-fixed-network.sh
-interface=$WP3_INTERFACE
+interface=$WP3_CLIENT_INTERFACE
 bind-interfaces
 listen-address=$WP3_GATEWAY
 dhcp-authoritative

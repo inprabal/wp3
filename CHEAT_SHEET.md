@@ -82,6 +82,37 @@ Confirm the advertised BSSID from a separate Wi-Fi client. The change is not
 fully verified until the generated hostapd value, runtime address and externally
 observed BSSID all match.
 
+### Use separate AP and gateway identities
+
+See `SPLIT_IDENTITY.md` for the complete architecture, validation, Android
+comparison and rollback procedure.
+
+Keep the impersonated device powered off and use only in the isolated lab.
+Stop WP3, preview the exact requested identities, then apply:
+
+```bash
+bash ~/wifipumpkin3/wp3-stop.sh
+cd ~/wifipumpkin3
+
+./wp3-configure-split-identity.sh enable --allow-global-macs
+sudo ./wp3-configure-split-identity.sh enable \
+  --allow-global-macs --apply
+
+bash ./wp3-start.sh
+sudo ./wp3-identity-topology.sh status
+bash ./wp3-verify.sh
+```
+
+This advertises BSSID `00:1a:2b:3c:4d:5e` on `wlan2` and uses
+`00:13:37:aa:b1:80` on `br-wp3` as the gateway MAC.
+
+To restore the original single-interface topology:
+
+```bash
+bash ~/wifipumpkin3/wp3-stop.sh
+sudo ~/wifipumpkin3/wp3-configure-split-identity.sh disable --apply
+```
+
 ## Client inventory
 
 ### Combined client report

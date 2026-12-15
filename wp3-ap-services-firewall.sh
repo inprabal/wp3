@@ -6,7 +6,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/wp3-network-config.sh"
 
 NS="$WP3_NETNS"
-AP="$WP3_INTERFACE"
+AP="$WP3_CLIENT_INTERFACE"
 AP_IP="$WP3_GATEWAY"
 
 echo "Configuring WP3 DHCP/DNS firewall permissions..."

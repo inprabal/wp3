@@ -88,6 +88,7 @@ CURRENT_SUBNET="$WP3_SUBNET"
 CURRENT_GATEWAY="$WP3_GATEWAY"
 CURRENT_GATEWAY_CIDR="$WP3_GATEWAY_CIDR"
 CURRENT_INTERFACE="$WP3_INTERFACE"
+CURRENT_CLIENT_INTERFACE="$WP3_CLIENT_INTERFACE"
 CURRENT_NETNS="$WP3_NETNS"
 CURRENT_VETH_HOST="$VETH_HOST"
 CURRENT_VETH_NS="$VETH_NS"
@@ -99,6 +100,7 @@ WP3_CONFIG_FILE="$PROPOSED_CONFIG"
 source "$SCRIPT_DIR/wp3-network-config.sh"
 
 [[ "$WP3_INTERFACE" == "$CURRENT_INTERFACE" &&
+   "$WP3_CLIENT_INTERFACE" == "$CURRENT_CLIENT_INTERFACE" &&
    "$WP3_NETNS" == "$CURRENT_NETNS" &&
    "$VETH_HOST" == "$CURRENT_VETH_HOST" &&
    "$VETH_NS" == "$CURRENT_VETH_NS" &&
@@ -317,9 +319,9 @@ restore_snapshot() {
       rm -f -- "$LEASE_FILE"
     fi
     ip netns exec "$WP3_NETNS" ip addr del "$WP3_GATEWAY_CIDR" \
-      dev "$WP3_INTERFACE" 2>/dev/null || true
+      dev "$WP3_CLIENT_INTERFACE" 2>/dev/null || true
     ip netns exec "$WP3_NETNS" ip addr replace "$CURRENT_GATEWAY_CIDR" \
-      dev "$WP3_INTERFACE"
+      dev "$WP3_CLIENT_INTERFACE"
     ip route replace "$CURRENT_SUBNET" via "$CURRENT_TRANSIT_NS_IP" \
       dev "$VETH_HOST"
     ip route del "$WP3_SUBNET" via "$TRANSIT_NS_IP" \
@@ -348,9 +350,9 @@ fi
 install -o root -g root -m 0644 "$PROPOSED_CONFIG" "$ACTIVE_CONFIG"
 
 ip netns exec "$WP3_NETNS" ip addr del "$CURRENT_GATEWAY_CIDR" \
-  dev "$WP3_INTERFACE"
+  dev "$WP3_CLIENT_INTERFACE"
 ip netns exec "$WP3_NETNS" ip addr add "$WP3_GATEWAY_CIDR" \
-  dev "$WP3_INTERFACE"
+  dev "$WP3_CLIENT_INTERFACE"
 ip route replace "$WP3_SUBNET" via "$TRANSIT_NS_IP" dev "$VETH_HOST"
 ip route del "$CURRENT_SUBNET" via "$CURRENT_TRANSIT_NS_IP" \
   dev "$VETH_HOST" 2>/dev/null || true
@@ -373,7 +375,7 @@ done
 rm -f -- "$LEASE_FILE"
 
 require_topology
-ip netns exec "$WP3_NETNS" ip -4 addr show dev "$WP3_INTERFACE" |
+ip netns exec "$WP3_NETNS" ip -4 addr show dev "$WP3_CLIENT_INTERFACE" |
   grep -Fq "$WP3_GATEWAY_CIDR"
 ip route show "$WP3_SUBNET" |
   grep -Fq "via $TRANSIT_NS_IP dev $VETH_HOST"

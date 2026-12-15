@@ -12,8 +12,8 @@ LOGFILE="/var/log/wp3-dnsmasq.log"
 
 echo "Starting WP3 DHCP/DNS service..."
 
-# Confirm the namespace and AP interface exist
-ip netns exec "$NAMESPACE" ip link show "$WP3_INTERFACE" >/dev/null
+# Confirm the namespace and client-facing interface exist
+ip netns exec "$NAMESPACE" ip link show "$WP3_CLIENT_INTERFACE" >/dev/null
 
 # Prevent duplicate instances. A network namespace is not a PID namespace, so
 # pgrep executed through ip netns can still see host processes.

@@ -123,6 +123,7 @@ section "Verify patch integrity"
 (
   cd "$SCRIPT_DIR"
   sha256sum -c wp3-core-20261120.patch.sha256
+  sha256sum -c wp3-route-exists-idempotent.patch.sha256
   sha256sum -c wp3-config-80211n-20261129.patch.sha256
   sha256sum -c wp3-dhcp-ui-configurable.patch.sha256
 )
@@ -150,6 +151,11 @@ apply_patch_file() {
 
 section "Apply WP3 core patch"
 apply_patch_file "$SCRIPT_DIR/wp3-core-20261120.patch" "WP3 core patch"
+
+section "Apply idempotent WP3 route patch"
+apply_patch_file \
+  "$SCRIPT_DIR/wp3-route-exists-idempotent.patch" \
+  "Idempotent WP3 route patch"
 
 section "Apply configurable WP3 DHCP UI patch"
 apply_patch_file \
