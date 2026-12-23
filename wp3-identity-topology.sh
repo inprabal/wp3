@@ -69,6 +69,23 @@ interface_mac() {
   ip netns exec "$NS" cat "/sys/class/net/$1/address"
 }
 
+interface_type() {
+  ip netns exec "$NS" iw dev "$1" info |
+    awk '$1 == "type" {print $2; exit}'
+}
+
+restore_interface_type() {
+  local interface="$1"
+  local desired_type="$2"
+  local setter_type="$desired_type"
+
+  [[ "$(interface_type "$interface")" != "$desired_type" ]] || return 0
+  if [[ "$setter_type" == "AP" ]]; then
+    setter_type="__ap"
+  fi
+  ip netns exec "$NS" iw dev "$interface" set type "$setter_type"
+}
+
 interface_has_gateway() {
   ip netns exec "$NS" ip -4 address show dev "$1" |
     grep -Fq "$WP3_GATEWAY_CIDR"
@@ -207,10 +224,7 @@ case "$ACTION" in
     fi
 
     original_mac="$(interface_mac "$AP")"
-    original_type="$(
-      ip netns exec "$NS" iw dev "$AP" info |
-        awk '$1 == "type" {print $2; exit}'
-    )"
+    original_type="$(interface_type "$AP")"
     original_up=0
     if ip netns exec "$NS" ip link show "$AP" |
        head -n 1 |
@@ -237,7 +251,7 @@ case "$ACTION" in
           ip netns exec "$NS" ip link delete "$CLIENT" type bridge
         fi
         if ((changed_ap_mac)); then
-          ip netns exec "$NS" iw dev "$AP" set type "$original_type"
+          restore_interface_type "$AP" "$original_type"
           ip netns exec "$NS" ip link set "$AP" address "$original_mac"
         fi
         if ((gateway_was_on_ap)); then
@@ -346,7 +360,7 @@ STATE
       ip netns exec "$NS" ip link set "$CLIENT" down
       ip netns exec "$NS" ip link delete "$CLIENT" type bridge
     fi
-    ip netns exec "$NS" iw dev "$AP" set type "${state[ORIGINAL_TYPE]}"
+    restore_interface_type "$AP" "${state[ORIGINAL_TYPE]}"
     ip netns exec "$NS" ip link set "$AP" address "${state[ORIGINAL_MAC]}"
     if [[ "${state[GATEWAY_WAS_ON_AP]}" == "1" ]]; then
       ip netns exec "$NS" ip address replace "$WP3_GATEWAY_CIDR" dev "$AP"

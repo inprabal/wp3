@@ -6,8 +6,14 @@
 set -euo pipefail
 export LC_ALL=C
 
-NAMESPACE="wp3-ns"
-INTERFACE="wlan2"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+WP3_CONFIG_FILE="${WP3_CONFIG_FILE:-$SCRIPT_DIR/wp3-isolation.conf}"
+# shellcheck source=wp3-network-config.sh
+source "$SCRIPT_DIR/wp3-network-config.sh"
+
+NAMESPACE="$WP3_NETNS"
+INTERFACE="$WP3_CLIENT_INTERFACE"
+RADIO_INTERFACE="$WP3_INTERFACE"
 LEASE_FILE="/var/lib/misc/dnsmasq.leases"
 
 usage() {
@@ -15,8 +21,12 @@ usage() {
 Usage: sudo ./wp3-arp-table.sh [options]
 
 Options:
-  --namespace NAME    WP3 network namespace (default: wp3-ns)
-  --interface NAME    WP3 AP interface (default: wlan2)
+  --namespace NAME    WP3 network namespace (default: configured namespace)
+  --interface NAME    Client-facing neighbor interface
+                      (default: configured WP3 client interface)
+  --radio-interface NAME
+                      Wi-Fi station interface
+                      (default: configured WP3 AP interface)
   --lease-file FILE   dnsmasq lease file
                       (default: /var/lib/misc/dnsmasq.leases)
   -h, --help          Show this help
@@ -42,6 +52,14 @@ while (($#)); do
         exit 2
       }
       INTERFACE="$2"
+      shift 2
+      ;;
+    --radio-interface)
+      [[ $# -ge 2 ]] || {
+        echo "ERROR: Missing value for --radio-interface." >&2
+        exit 2
+      }
+      RADIO_INTERFACE="$2"
       shift 2
       ;;
     --lease-file)
@@ -78,6 +96,10 @@ if [[ ! "$INTERFACE" =~ ^[a-zA-Z0-9_.-]+$ ]]; then
   echo "ERROR: Invalid interface name: $INTERFACE" >&2
   exit 2
 fi
+if [[ ! "$RADIO_INTERFACE" =~ ^[a-zA-Z0-9_.-]+$ ]]; then
+  echo "ERROR: Invalid radio interface name: $RADIO_INTERFACE" >&2
+  exit 2
+fi
 
 for command in ip iw iptables awk grep sort; do
   if ! command -v "$command" >/dev/null 2>&1; then
@@ -93,6 +115,11 @@ fi
 
 if ! ip netns exec "$NAMESPACE" ip link show "$INTERFACE" >/dev/null 2>&1; then
   echo "ERROR: Interface $INTERFACE is not present in $NAMESPACE." >&2
+  exit 1
+fi
+if ! ip netns exec "$NAMESPACE" \
+  ip link show "$RADIO_INTERFACE" >/dev/null 2>&1; then
+  echo "ERROR: Radio interface $RADIO_INTERFACE is not present in $NAMESPACE." >&2
   exit 1
 fi
 
@@ -147,7 +174,8 @@ lease_record() {
 
 echo "WP3 CLIENT ADDRESS REPORT"
 echo "Namespace:  $NAMESPACE"
-echo "Interface:  $INTERFACE"
+echo "Client IF:  $INTERFACE"
+echo "Radio IF:   $RADIO_INTERFACE"
 echo "Lease file: $LEASE_FILE"
 
 section "IPv4 neighbor table"
@@ -162,7 +190,7 @@ fi
 
 section "Associated Wi-Fi stations"
 STATIONS="$(
-  ip netns exec "$NAMESPACE" iw dev "$INTERFACE" station dump |
+  ip netns exec "$NAMESPACE" iw dev "$RADIO_INTERFACE" station dump |
     awk '$1 == "Station" {print $2}'
 )"
 if [[ -n "$STATIONS" ]]; then

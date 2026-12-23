@@ -122,7 +122,8 @@ sudo ./wp3-arp-table.sh
 ```
 
 This combines neighbor/ARP entries, associated Wi-Fi stations, DHCP leases
-and authorized client IPs.
+and authorized client IPs. In split mode, it reads neighbors from `br-wp3`
+and associated stations from `wlan2`.
 
 ### Associated Wi-Fi stations
 

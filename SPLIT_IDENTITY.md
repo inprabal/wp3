@@ -50,6 +50,8 @@ veth-wp3-ns
 
 DHCP, DNS, portal, forwarding and mitmproxy client-ingress rules use
 `br-wp3`. Hostapd continues to use the physical AP interface `wlan2`.
+`wp3-arp-table.sh` also separates these roles: neighbor records come from
+`br-wp3`, while associated-station records come from `wlan2`.
 
 ## Prerequisites
 
@@ -290,6 +292,11 @@ The workflow:
 4. Restores the original radio type, MAC, link state and gateway placement.
 5. Removes stale hostapd `bridge` configuration.
 6. Returns dnsmasq and firewall consumers to `wlan2`.
+
+The restoration helper compares the current radio type with the recorded type
+before invoking `iw`. For a required AP-mode transition, it uses the `__ap`
+setter accepted by `iw` while continuing to verify the reported runtime type
+as `AP`.
 
 Do not use `wp3-interface-handoff.sh detach` while split identity state exists.
 The handoff helper refuses this unsafe transition and directs the operator to
